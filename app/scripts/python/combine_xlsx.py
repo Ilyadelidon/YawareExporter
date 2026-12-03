@@ -527,6 +527,9 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
     last_bucket_letter = column_letter(start_column_index + table_width + len(IDLE_DURATION_BUCKETS) - 1)
     total_row_number = last_data_row_number + 1
     total_row.append({'value': '', 'formula': f'SUM({first_bucket_letter}{total_row_number}:{last_bucket_letter}{total_row_number})'})
+    # Ліворуч від таблиці (колонка перед зведенням) — порядковий номер рядка, червоним, як у зразку.
+    for row_index, row in enumerate(data_rows, start=1):
+        row[0]['rowIndexNumber'] = row_index
     rows[header_index + 1:] = data_rows + [total_row]
 
     # Під таблицею — зведення по кожній офлайн-активності (і коментарю), без заливки й рамок.
@@ -929,6 +932,36 @@ def create_border_style(styles_root, *, fill_id=0, bold=False, font_color=None, 
     cell_xfs.attrib['count'] = str(len(cell_xfs))
     return xf_id
 
+def derive_style(styles_root, style_id, *, red=False, wrap=False, center=False):
+    # Копія наявного стилю клітинки (зі шрифтом, рамкою, заливкою) з червоним шрифтом / переносом рядків.
+    cell_xfs = ensure_default_cell_xfs(styles_root)
+    source_index = int(style_id) if style_id is not None else 0
+    xf = copy.deepcopy(cell_xfs[source_index] if source_index < len(cell_xfs) else cell_xfs[0])
+    if red:
+        fonts = ensure_default_fonts(styles_root)
+        source_font_index = int(xf.attrib.get('fontId', '0'))
+        font = copy.deepcopy(fonts[source_font_index] if source_font_index < len(fonts) else fonts[0])
+        for color in font.findall(f'{{{MAIN_NS}}}color'):
+            font.remove(color)
+        ET.SubElement(font, f'{{{MAIN_NS}}}color', {'rgb': 'FFFF0000'})
+        fonts.append(font)
+        fonts.attrib['count'] = str(len(fonts))
+        xf.attrib['fontId'] = str(len(fonts) - 1)
+        xf.attrib['applyFont'] = '1'
+    if wrap or center:
+        alignment = xf.find(f'{{{MAIN_NS}}}alignment')
+        if alignment is None:
+            alignment = ET.Element(f'{{{MAIN_NS}}}alignment')
+            xf.insert(0, alignment)
+        if wrap:
+            alignment.attrib['wrapText'] = '1'
+        if center:
+            alignment.attrib['horizontal'] = 'center'
+        xf.attrib['applyAlignment'] = '1'
+    cell_xfs.append(xf)
+    cell_xfs.attrib['count'] = str(len(cell_xfs))
+    return len(cell_xfs) - 1
+
 def create_solid_fill(styles_root, rgb):
     fills = ensure_default_fills(styles_root)
     fill = ET.SubElement(fills, f'{{{MAIN_NS}}}fill')
@@ -979,6 +1012,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
     styles_tree = ET.parse(styles_path)
     styles_root = styles_tree.getroot()
     summary_border_style_id = create_border_style(styles_root)
+    summary_header_red_style_id = create_border_style(styles_root, font_color='FFFF0000', horizontal_alignment='center', wrap_text=True)
     yellow_fill_id = create_solid_fill(styles_root, 'FFFF00')
     summary_highlight_style_id = create_border_style(styles_root, fill_id=yellow_fill_id)
     # Колонки J–R зафарбовані світло-червоним повністю, а не лише там, де є час, і з межами клітинок.
@@ -1022,7 +1056,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 bold=bool(bold),
                 font_color='FFFF0000' if red else None,
                 num_fmt_code='[h]:mm:ss' if role == 'time' else None,
-                horizontal_alignment={'label': 'right', 'note': 'left'}.get(role, 'center'),
+                horizontal_alignment={'label': 'right', 'note': 'left', 'index': None}.get(role, 'center'),
                 include_border=False,
                 font_size='11',
             )
@@ -1030,9 +1064,12 @@ with tempfile.TemporaryDirectory() as temp_directory:
 
     header_row_element = ensure_row(sheet_data, 1)
     primary_header_style_id = get_cell_style_id(header_row_element, 'H1')
-    upsert_inline_string(header_row_element, 'D1', 'Час за компом', style_id=get_cell_style_id(header_row_element, 'D1'))
-    upsert_inline_string(header_row_element, 'H1', 'Остання активність/загальна активність', style_id=primary_header_style_id)
-    upsert_inline_string(header_row_element, 'I1', 'Завдання (назва, заповнення вручну)', style_id=primary_header_style_id)
+    # Як у зразку: заголовки D, H, I, J червоні, у H, I, J — перенос рядків.
+    red_header_style_id = derive_style(styles_root, get_cell_style_id(header_row_element, 'D1'), red=True)
+    red_wrapped_header_style_id = derive_style(styles_root, primary_header_style_id, red=True, wrap=True)
+    upsert_inline_string(header_row_element, 'D1', 'Час за компом', style_id=red_header_style_id)
+    upsert_inline_string(header_row_element, 'H1', 'Остання активність/загальна активність', style_id=red_wrapped_header_style_id)
+    upsert_inline_string(header_row_element, 'I1', 'Завдання (назва, заповнення вручну)', style_id=red_wrapped_header_style_id)
     # Заголовок «Офлайн час» — як у H1 (з рамкою), але з тією ж заливкою, що вся колонка.
     header_cell_xfs = ensure_default_cell_xfs(styles_root)
     header_source_index = int(primary_header_style_id) if primary_header_style_id is not None else 0
@@ -1043,7 +1080,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
     header_cell_xfs.append(gap_header_xf)
     header_cell_xfs.attrib['count'] = str(len(header_cell_xfs))
     gap_header_style_id = len(header_cell_xfs) - 1
-    upsert_inline_string(header_row_element, 'J1', 'Час на завдання (назва, заповнення вручну)', style_id=primary_header_style_id)
+    upsert_inline_string(header_row_element, 'J1', 'Час на завдання (назва, заповнення вручну)', style_id=red_wrapped_header_style_id)
     upsert_inline_string(header_row_element, f'{PAUSE_COLUMN}1', 'Офлайн час', style_id=gap_header_style_id)
     upsert_inline_string(header_row_element, 'L1', '1хв', style_id=primary_header_style_id)
     upsert_inline_string(header_row_element, 'M1', '2хв', style_id=primary_header_style_id)
@@ -1198,6 +1235,8 @@ with tempfile.TemporaryDirectory() as temp_directory:
         row_element = ensure_row(sheet_data, row_number)
         for offset, cell_data in enumerate(row_values):
             cell_reference = f'{column_letter(start_column_index + offset)}{row_number}'
+            if offset == 0 and 'rowIndexNumber' in cell_data and start_column_index > 0:
+                upsert_numeric_cell(row_element, f'{column_letter(start_column_index - 1)}{row_number}', cell_data['rowIndexNumber'], style_id=summary_style('index', red=True))
             if 'seconds' in cell_data:
                 upsert_numeric_cell(row_element, cell_reference, cell_data['seconds'] / 86400, style_id=idle_bucket_style_id)
                 continue
@@ -1250,7 +1289,10 @@ with tempfile.TemporaryDirectory() as temp_directory:
             upsert_inline_string(row_element, cell_reference, cell_value)
             style_id = summary_border_style_id
             summary_total_cell_reference = f"{column_letter(start_column_index + len(secondary_rows[0]) - 1)}2" if secondary_rows and secondary_rows[0] else None
-            if cell_reference == summary_total_cell_reference:
+            if row_number == 1:
+                # Заголовки зведення — червоні, з переносом, по центру, як у зразку.
+                style_id = summary_header_red_style_id
+            elif cell_reference == summary_total_cell_reference:
                 style_id = summary_highlight_style_id
             elif cell_data.get('isSectionTitle'):
                 style_id = summary_highlight_style_id
