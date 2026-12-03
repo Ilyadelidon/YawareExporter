@@ -550,26 +550,56 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         total_letter = column_letter(start_column_index + summary_offset + 3)
         average_letter = column_letter(start_column_index + summary_offset + 4)
 
+        # Оформлення як у зразку: підписи вирівняні праворуч, частина з них — червоним;
+        # праворуч від значень — червоні примітки (колонка AC).
         def spacer():
             return {'value': '', 'isSpacerCell': True}
 
         def summary_row(cells):
             return [spacer() for _ in range(summary_offset)] + cells
 
+        def label(text, bold=False, red=False):
+            return {'value': text, 'summaryRole': 'label', 'bold': bold, 'red': red}
+
+        def note(text):
+            return {'value': text, 'summaryRole': 'note', 'red': True}
+
+        def time_value(formula=None, seconds=None, bold=False, red=False, fill=None):
+            cell = {'value': '', 'summaryRole': 'time', 'bold': bold, 'red': red, 'fill': fill}
+            if formula is not None:
+                cell['plainFormula'] = formula
+            else:
+                cell['plainSeconds'] = seconds
+            return cell
+
+        def number_value(number, bold=False):
+            return {'value': '', 'summaryRole': 'number', 'plainNumber': number, 'bold': bold}
+
         def average_header_row():
-            return summary_row([spacer(), spacer(), spacer(), spacer(), {'value': 'середнє', 'plain': True}])
+            return summary_row([spacer(), spacer(), spacer(), spacer(), {'value': 'середнє', 'summaryRole': 'header', 'red': True}])
+
+        def stats_row(title, count, total_seconds):
+            return summary_row([
+                label(title),
+                spacer(),
+                number_value(count),
+                time_value(seconds=total_seconds),
+                time_value(seconds=round(total_seconds / count)) if count else spacer(),
+            ])
 
         # Через 2 порожні рядки під таблицею — підпис «середнє», далі по рядку на активність.
         rows.extend([spacer()] for _ in range(2))
         rows.append(average_header_row())
+        group_rows = {}
         for idle_name, (count, total_seconds, comments) in summary_groups.items():
             rows.append(summary_row([
-                {'value': idle_name, 'plain': True},
+                label(idle_name),
                 {'value': ', '.join(comments), 'plain': True},
-                {'value': '', 'plainNumber': count},
-                {'value': '', 'plainSeconds': total_seconds},
-                {'value': '', 'plainSeconds': round(total_seconds / count)},
+                number_value(count),
+                time_value(seconds=total_seconds),
+                time_value(seconds=round(total_seconds / count)),
             ]))
+            group_rows[idle_name] = len(rows)
 
         # Через 1 порожній рядок — «Загалом» по всіх активностях і «Відміна» по перервах, особистому й пропущеному.
         rows.append([spacer()])
@@ -577,10 +607,10 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         for title, names in (('Загалом', None), ('Відміна', IDLE_CANCELLED_NAMES)):
             groups = [group for name, group in summary_groups.items() if names is None or name in names]
             rows.append(summary_row([
-                {'value': title, 'plain': True, 'bold': True},
+                label(title, bold=True),
                 spacer(),
-                {'value': '', 'plainNumber': sum(group[0] for group in groups), 'bold': True},
-                {'value': '', 'plainSeconds': sum(group[1] for group in groups), 'bold': True},
+                number_value(sum(group[0] for group in groups), bold=True),
+                time_value(seconds=sum(group[1] for group in groups), bold=True),
             ]))
         cancelled_cell = f'{total_letter}{len(rows)}'
 
@@ -597,25 +627,27 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
                 continue
             workday_cancelled_seconds += max(0, min(row_start + duration_seconds, WORKDAY_END_SECONDS) - max(row_start, WORKDAY_START_SECONDS))
         rows.append(summary_row([
-            {'value': 'Відміна (без пропущеного після робочих годин: особисте, пропущене, перерва з 9 до 18)', 'plain': True},
+            label('Відміна (без пропущеного після робочих годин: особисте, пропущене, перерва з 9 до 18)', red=True),
             spacer(),
             spacer(),
-            {'value': '', 'plainSeconds': workday_cancelled_seconds},
+            time_value(seconds=workday_cancelled_seconds, red=True),
+            spacer(),
+            note('посилання на ці данні для загального звіту'),
         ]))
         workday_cancelled_cell = f'{total_letter}{len(rows)}'
         # Час тасок мінус відміна в робочі години; час тасок підставляється після розподілу тасок.
         rows.append(summary_row([
-            {'value': 'Підсумок з тасків з відміною особистого, пропущеного', 'plain': True, 'bold': True},
+            label('Підсумок з тасків з відміною особистого, пропущеного', bold=True, red=True),
             spacer(),
             spacer(),
-            {'value': '', 'plainFormula': f'{TASK_TIME_TOTAL_PLACEHOLDER}-{workday_cancelled_cell}', 'bold': True},
+            time_value(formula=f'{TASK_TIME_TOTAL_PLACEHOLDER}-{workday_cancelled_cell}', bold=True, red=True),
         ]))
 
         # Через 1 порожній рядок — розподіл офлайн-активностей за тривалістю (ті самі межі, що й колонки праворуч від таблиці),
-        # під ним — «Пропущене» і «Неточність явар» з їхніх рядків зведення.
+        # під ним — «Пропущено» і «Неточність явар» з їхніх рядків зведення.
         rows.append([spacer()])
         rows.append(average_header_row())
-        for label, (_, _, lower_bound, upper_bound, _) in zip(IDLE_DISTRIBUTION_LABELS, IDLE_DURATION_BUCKETS):
+        for bucket_label, (_, _, lower_bound, upper_bound, _) in zip(IDLE_DISTRIBUTION_LABELS, IDLE_DURATION_BUCKETS):
             bucket_durations = [
                 row[duration_column].get('durationSeconds') for row in data_rows
                 if (name_column is None or row[name_column].get('value') not in GENERATED_IDLE_NAMES)
@@ -623,91 +655,88 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
                 and row[duration_column]['durationSeconds'] >= lower_bound
                 and (upper_bound is None or row[duration_column]['durationSeconds'] <= upper_bound)
             ] if duration_column is not None else []
-            rows.append(summary_row([
-                {'value': label, 'plain': True},
-                spacer(),
-                {'value': '', 'plainNumber': len(bucket_durations)},
-                {'value': '', 'plainSeconds': sum(bucket_durations)},
-                {'value': '', 'plainSeconds': round(sum(bucket_durations) / len(bucket_durations))} if bucket_durations else spacer(),
-            ]))
-        for label, idle_name in (('Пропущене', MISSED_IDLE_NAME), (INACCURACY_IDLE_NAME, INACCURACY_IDLE_NAME)):
+            rows.append(stats_row(bucket_label, len(bucket_durations), sum(bucket_durations)))
+        for idle_name in (MISSED_IDLE_NAME, INACCURACY_IDLE_NAME):
             count, total_seconds, _ = summary_groups.get(idle_name, (0, 0, []))
-            rows.append(summary_row([
-                {'value': label, 'plain': True},
-                spacer(),
-                {'value': '', 'plainNumber': count},
-                {'value': '', 'plainSeconds': total_seconds},
-                {'value': '', 'plainSeconds': round(total_seconds / count)} if count else spacer(),
-            ]))
+            rows.append(stats_row(idle_name, count, total_seconds))
 
-        # Одразу під розподілом — два жирні рядки для звірки: підсумок «Тривалості» нижньої таблиці і «Загалом» зі зведення.
+        # Одразу під розподілом — звірка: підсумок «Тривалості» нижньої таблиці і «Загалом» зі зведення.
         offline_table_total_cell = f'{column_letter(start_column_index + duration_column)}{last_data_row_number + 1}' if duration_column is not None else None
-        for title, formula in (
-            ('час офлайн для звірки з нижньої таблиці', offline_table_total_cell),
-            ('час офлайн для звірки з детальної таблиці', f'{total_letter}{overall_row_number}'),
-        ):
-            rows.append(summary_row([
-                {'value': title, 'plain': True, 'bold': True},
-                spacer(),
-                spacer(),
-                {'value': '', 'plainFormula': formula, 'bold': True} if formula else spacer(),
-            ]))
-        # Праворуч від останнього рядка червоним — різниця між нижньою таблицею і детальною без знака.
-        check_cell = f'{total_letter}{len(rows) - 1}' if offline_table_total_cell else None
-        detail_cell = f'{total_letter}{len(rows)}'
-        if check_cell:
-            rows[-1].append({'value': '', 'plainFormula': f'ABS({detail_cell}-{check_cell})', 'red': True})
+        rows.append(summary_row([
+            label('час офлайн для звірки з нижньої таблиці', bold=True),
+            spacer(),
+            spacer(),
+            time_value(formula=offline_table_total_cell, bold=True) if offline_table_total_cell else spacer(),
+        ]))
+        bottom_check_cell = f'{total_letter}{len(rows)}'
+        rows.append(summary_row([
+            label('час офлайн для звірки з детальної таблиці', bold=True),
+            spacer(),
+            spacer(),
+            time_value(formula=f'{total_letter}{overall_row_number}', bold=True),
+            time_value(formula=f'{total_letter}{len(rows) + 1}-{bottom_check_cell}', bold=True, red=True),
+            note('різниця між даними з нижньої таблиці та детальною'),
+        ]))
 
         # Через 1 порожній рядок — час за комп'ютером (підсумок D), загальна активність (підсумок H) і час на завдання (сума колонки «Час» таблиці тасок).
         rows.append([spacer()])
         computer_time_cell = f'{total_letter}{len(rows) + 1}'
         activity_time_cell = f'{total_letter}{len(rows) + 2}'
-        for title, formula in (
-            ('Час за комп-ом', f'D{primary_total_row}' if primary_total_row else None),
-            ('Загальна активність час', f'H{primary_total_row}' if primary_total_row else None),
-            ('Час на завдання', TASK_TIME_TOTAL_PLACEHOLDER),
-        ):
-            rows.append(summary_row([
-                {'value': title, 'plain': True},
-                spacer(),
-                spacer(),
-                {'value': '', 'plainFormula': formula, 'grey': formula == TASK_TIME_TOTAL_PLACEHOLDER} if formula else spacer(),
-            ]))
+        rows.append(summary_row([
+            label('Час за комп-ом'),
+            spacer(),
+            spacer(),
+            time_value(formula=f'D{primary_total_row}') if primary_total_row else spacer(),
+        ]))
+        rows.append(summary_row([
+            label('Загальна активність час'),
+            spacer(),
+            spacer(),
+            time_value(formula=f'H{primary_total_row}') if primary_total_row else spacer(),
+        ]))
+        rows.append(summary_row([
+            label('Час на завдання'),
+            spacer(),
+            spacer(),
+            time_value(formula=TASK_TIME_TOTAL_PLACEHOLDER, fill='FFD9D9D9'),
+            spacer(),
+            note('посилання формула на клітину підсумку таблиці з часом завдань'),
+        ]))
 
-        # Одразу під нею жирним — різниця активності й часу за комп'ютером (без знака) і повтор обох значень звірки офлайну.
-        difference_title = "Різниця між часом за комп'ютером та активністю"
-        report_offline_title = 'Час офлайн для звірки з нижніх даних'
-        detail_title = 'Час офлайн для звірки з детальної таблиці'
-        difference_cell = f'{total_letter}{len(rows) + 1}'
-        report_offline_cell = f'{total_letter}{len(rows) + 2}'
-        report_mismatch_cell = None
-        for title, formula in (
-            (difference_title, f'ABS({activity_time_cell}-{computer_time_cell})' if primary_total_row else None),
-            (report_offline_title, check_cell),
-            (detail_title, detail_cell),
-        ):
-            rows.append(summary_row([
-                {'value': title, 'plain': True, 'bold': True},
-                spacer(),
-                spacer(),
-                {'value': '', 'plainFormula': formula, 'bold': True} if formula else spacer(),
-            ]))
-            # Праворуч червоним — розбіжність із рядком вище без знака, лише якщо вона є:
-            # нижню таблицю порівнюємо з «Різницею», детальну — з нижньою таблицею.
-            previous_cell = {report_offline_title: difference_cell, detail_title: report_offline_cell}.get(title)
-            if previous_cell and formula and primary_total_row:
-                delta = f'ABS({previous_cell}-{total_letter}{len(rows)})'
-                rows[-1].append({'value': '', 'plainFormula': f'IF(ROUND({delta}*86400,0)=0,"",{delta})', 'red': True})
-                if title == report_offline_title:
-                    report_mismatch_cell = f'{average_letter}{len(rows)}'
+        # Різниця активності й часу за комп'ютером і звірка її з нижньою таблицею та детальною.
+        rows.append(summary_row([
+            label('Різниця між часом за компьютером та активністью', red=True),
+            spacer(),
+            spacer(),
+            time_value(formula=f'{activity_time_cell}-{computer_time_cell}', bold=True) if primary_total_row else spacer(),
+        ]))
+        difference_cell = f'{total_letter}{len(rows)}'
+        bottom_row_number = len(rows) + 1
+        rows.append(summary_row([
+            label('Час офлайн для звірки з нижніх даних', bold=True, red=True),
+            spacer(),
+            spacer(),
+            time_value(formula=offline_table_total_cell, bold=True) if offline_table_total_cell else spacer(),
+            time_value(formula=f'{difference_cell}-{total_letter}{bottom_row_number}', bold=True, fill='FFEFEFEF') if primary_total_row else spacer(),
+            note('різниця між часом за компьютером та активністью та часом офлайн з нижьої таблиці'),
+        ]))
+        report_mismatch_cell = f'{average_letter}{bottom_row_number}' if primary_total_row else None
+        rows.append(summary_row([
+            label('Час офлайн для звірки з детальної таблиці', bold=True),
+            spacer(),
+            spacer(),
+            time_value(formula=f'{total_letter}{overall_row_number}', bold=True),
+            time_value(formula=f'{total_letter}{bottom_row_number}-{total_letter}{len(rows) + 1}', bold=True, red=True),
+            note('різниця між даними з нижньої таблиці та детальною'),
+        ]))
 
         # Через 1 порожній рядок — «Загальна відміна»: відміна плюс час, якого не видно в нижній таблиці.
         rows.append([spacer()])
         rows.append(summary_row([
-            {'value': 'Загальна відміна', 'plain': True, 'bold': True},
+            label('Загальна відміна', bold=True, red=True),
             spacer(),
             spacer(),
-            {'value': '', 'plainFormula': f'{cancelled_cell}+N({report_mismatch_cell})' if report_mismatch_cell else cancelled_cell, 'bold': True, 'grey': True},
+            time_value(formula=f'{cancelled_cell}+{report_mismatch_cell}' if report_mismatch_cell else cancelled_cell, bold=True, fill='FFEFEFEF'),
         ]))
 
     # Розбір лише для сайту: його збій не має ламати сам файл.
@@ -846,7 +875,7 @@ def ensure_default_cell_xfs(styles_root):
     cell_xfs.attrib['count'] = str(len(cell_xfs))
     return cell_xfs
 
-def create_border_style(styles_root, *, fill_id=0, bold=False, font_color=None, num_fmt_code=None, horizontal_alignment=None, include_border=True, wrap_text=False):
+def create_border_style(styles_root, *, fill_id=0, bold=False, font_color=None, num_fmt_code=None, horizontal_alignment=None, include_border=True, wrap_text=False, font_size='10'):
     border_id = 0
     if include_border:
         borders = ensure_default_borders(styles_root)
@@ -866,7 +895,7 @@ def create_border_style(styles_root, *, fill_id=0, bold=False, font_color=None, 
             ET.SubElement(font, f'{{{MAIN_NS}}}b')
         if font_color:
             ET.SubElement(font, f'{{{MAIN_NS}}}color', {'rgb': font_color})
-        ET.SubElement(font, f'{{{MAIN_NS}}}sz', {'val': '10'})
+        ET.SubElement(font, f'{{{MAIN_NS}}}sz', {'val': font_size})
         ET.SubElement(font, f'{{{MAIN_NS}}}name', {'val': 'Calibri'})
         font_id = len(fonts) - 1
         fonts.attrib['count'] = str(len(fonts))
@@ -978,9 +1007,26 @@ with tempfile.TemporaryDirectory() as temp_directory:
     idle_summary_bold_style_id = create_border_style(styles_root, bold=True, include_border=False)
     idle_summary_red_style_id = create_border_style(styles_root, bold=True, font_color='FFFF0000', num_fmt_code='[h]:mm:ss', include_border=False)
     idle_summary_bold_duration_style_id = create_border_style(styles_root, bold=True, num_fmt_code='[h]:mm:ss', include_border=False)
-    # Сіра заливка: «Час на завдання» і «Загальна відміна» (світліша).
-    idle_summary_grey_duration_style_id = create_border_style(styles_root, fill_id=create_solid_fill(styles_root, 'FFD9D9D9'), num_fmt_code='[h]:mm:ss', include_border=False)
-    idle_summary_grey_bold_duration_style_id = create_border_style(styles_root, fill_id=create_solid_fill(styles_root, 'FFEFEFEF'), bold=True, num_fmt_code='[h]:mm:ss', include_border=False)
+    # Стилі зведення під таблицею офлайну (як у зразку): роль клітинки, жирність, червоний шрифт, заливка.
+    summary_style_cache = {}
+    summary_fill_cache = {}
+
+    def summary_style(role, bold=False, red=False, fill=None):
+        key = (role, bool(bold), bool(red), fill)
+        if key not in summary_style_cache:
+            if fill and fill not in summary_fill_cache:
+                summary_fill_cache[fill] = create_solid_fill(styles_root, fill)
+            summary_style_cache[key] = create_border_style(
+                styles_root,
+                fill_id=summary_fill_cache[fill] if fill else 0,
+                bold=bool(bold),
+                font_color='FFFF0000' if red else None,
+                num_fmt_code='[h]:mm:ss' if role == 'time' else None,
+                horizontal_alignment={'label': 'right', 'note': 'left'}.get(role, 'center'),
+                include_border=False,
+                font_size='11',
+            )
+        return summary_style_cache[key]
 
     header_row_element = ensure_row(sheet_data, 1)
     primary_header_style_id = get_cell_style_id(header_row_element, 'H1')
@@ -1163,6 +1209,20 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 continue
             if cell_data.get('isSpacerCell'):
                 continue
+            if 'summaryRole' in cell_data:
+                role_style_id = summary_style(cell_data['summaryRole'], cell_data.get('bold'), cell_data.get('red'), cell_data.get('fill'))
+                if 'plainNumber' in cell_data:
+                    upsert_numeric_cell(row_element, cell_reference, cell_data['plainNumber'], style_id=role_style_id)
+                elif 'plainSeconds' in cell_data:
+                    upsert_numeric_cell(row_element, cell_reference, cell_data['plainSeconds'] / 86400, style_id=role_style_id)
+                elif 'plainFormula' in cell_data:
+                    if TASK_TIME_TOTAL_PLACEHOLDER in cell_data['plainFormula']:
+                        task_time_total_cells.append((row_element, cell_reference, cell_data['plainFormula'], role_style_id))
+                    else:
+                        upsert_formula_cell(row_element, cell_reference, cell_data['plainFormula'], style_id=role_style_id)
+                elif cell_data.get('value'):
+                    upsert_inline_string(row_element, cell_reference, str(cell_data['value']), style_id=role_style_id)
+                continue
             if cell_data.get('plain'):
                 if cell_data.get('value'):
                     upsert_inline_string(row_element, cell_reference, str(cell_data['value']), style_id=idle_summary_bold_style_id if cell_data.get('bold') else None)
@@ -1173,8 +1233,6 @@ with tempfile.TemporaryDirectory() as temp_directory:
             if 'plainFormula' in cell_data:
                 if cell_data.get('red'):
                     formula_style_id = idle_summary_red_style_id
-                elif cell_data.get('grey'):
-                    formula_style_id = idle_summary_grey_bold_duration_style_id if cell_data.get('bold') else idle_summary_grey_duration_style_id
                 else:
                     formula_style_id = idle_summary_bold_duration_style_id if cell_data.get('bold') else idle_summary_duration_style_id
                 if TASK_TIME_TOTAL_PLACEHOLDER in cell_data['plainFormula']:
