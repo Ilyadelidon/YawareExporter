@@ -7,6 +7,7 @@ use App\Models\PlanProject;
 use App\Models\PlanSection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 /**
  * Розділи плану. Додати розділ може будь-який учасник — працівник сам
@@ -16,7 +17,7 @@ class PlanSectionController extends Controller
 {
     public function store(Request $request, PlanProject $project): JsonResponse
     {
-        abort_unless($project->isVisibleTo($request->user()), 403, 'Ви не учасник цього проекту.');
+        Gate::authorize('view', $project);
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],

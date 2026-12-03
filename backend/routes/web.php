@@ -5,9 +5,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 
-Route::get('/', function () {
-    return view('welcome');
-});
+// Інтерфейс — окремий SPA (frontend/), бекенд сторінок не віддає.
+Route::get('/', fn () => response()->json(['service' => config('app.name')]));
 
 // Одноразове підключення Google-акаунта для вивантаження звітів у Google Таблицю.
 // Відкривається вручну в браузері: http://localhost:8000/google/auth

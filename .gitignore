@@ -16,6 +16,8 @@ vendor/
 browsers/
 node/
 python/
+!app/scripts/python/
+__pycache__/
 
 # ---- Збірки ----
 frontend/dist/

@@ -361,7 +361,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <ReportSummary :summary="report.summary" />
+        <ReportSummary :summary="report.summary" :report="report" />
       </section>
 
       <section class="column">

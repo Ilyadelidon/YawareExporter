@@ -57,12 +57,8 @@ return [
             // упала джоба аналізу 2026-08-08. IMMEDIATE бере лок на запис
             // одразу на BEGIN, де busy_timeout уже чекає своєї черги.
             //
-            // Увага: сам фреймворк застосовує це лише на PHP >= 8.4 (див.
-            // SQLiteConnection::executeBeginTransactionStatement), а прод поки
-            // на 8.3 — там налаштування мовчки не діяло. Тепер режим виконує
-            // App\Database\ImmediateSQLiteConnection незалежно від версії PHP;
-            // чергу додатково страхує App\Queue\RetryingDatabaseQueue. Обидві
-            // милиці можна буде прибрати після оновлення PHP до 8.4.
+            // Сам фреймворк застосовує це лише на PHP >= 8.4. SQLite тут — для
+            // локальної розробки й тестів; прод із 2026-09-29 на MySQL.
             'transaction_mode' => env('DB_TRANSACTION_MODE', 'IMMEDIATE'),
         ],
 

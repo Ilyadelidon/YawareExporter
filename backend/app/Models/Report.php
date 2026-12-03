@@ -9,7 +9,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['employee_id', 'report_date', 'status', 'summary', 'tasks', 'error_message', 'generated_at'])]
+#[Fillable([
+    'employee_id', 'report_date', 'status', 'summary', 'tasks', 'error_message', 'generated_at',
+    'empty_day', 'google_sheet_url', 'warnings', 'sheet_upload_error',
+])]
 class Report extends Model
 {
     use VisibleToOwner;
@@ -28,19 +31,11 @@ class Report extends Model
     // наступного дня їх не переганяє.
     public const STATUS_BLOCKED = 'blocked';
 
-    /**
-     * «Результат» звіту за день без активності в Yaware (відпустка,
-     * лікарняний): в історію і Google Таблицю такий день не пишеться.
-     */
-    public const EMPTY_DAY_RESULT = 'День без активності в Yaware — історія і Google Таблиця не оновлювались.';
-
-    // Службові ключі summary поруч зі статистикою від воркера. Фронтенд
-    // показує summary як є, тож ключі — це заодно й підписи в картці звіту.
-    public const SUMMARY_RESULT = 'Результат';
-
-    public const SUMMARY_GOOGLE_SHEET = 'Google Таблиця';
-
-    public const SUMMARY_WARNINGS = 'Попередження';
+    // summary — лише статистика дня від воркера (фронтенд показує її рядками
+    // як є). Службове живе в окремих полях: empty_day — день без активності в
+    // Yaware (відпустка, лікарняний), google_sheet_url — вкладка звіту,
+    // warnings — список попереджень, sheet_upload_error — чому день не
+    // потрапив у таблицю.
 
     // Тека файлів звітів у storage/app; кожен звіт — у підтеці зі своїм id.
     public const FILES_ROOT = 'reports';
@@ -51,6 +46,8 @@ class Report extends Model
             'report_date' => 'date:Y-m-d',
             'summary' => 'array',
             'tasks' => 'array',
+            'empty_day' => 'boolean',
+            'warnings' => 'array',
             'generated_at' => 'datetime',
         ];
     }
@@ -63,17 +60,21 @@ class Report extends Model
      */
     public function isIncomplete(): bool
     {
-        if ($this->status !== self::STATUS_COMPLETED) {
+        if ($this->status !== self::STATUS_COMPLETED || $this->empty_day) {
             return false;
         }
 
-        $summary = $this->summary ?? [];
+        return empty($this->tasks) || empty($this->google_sheet_url);
+    }
 
-        if (($summary[self::SUMMARY_RESULT] ?? null) === self::EMPTY_DAY_RESULT) {
-            return false;
-        }
-
-        return empty($this->tasks) || empty($summary[self::SUMMARY_GOOGLE_SHEET]);
+    /**
+     * Звіт готовий, але його день не потрапив у Google Таблицю через помилку
+     * (а не через невимкнену інтеграцію чи день без тасок). Такі звіти
+     * монітор показує адміну, а reports:sync-google доливає.
+     */
+    public function sheetUploadFailed(): bool
+    {
+        return $this->sheet_upload_error !== null;
     }
 
     /**

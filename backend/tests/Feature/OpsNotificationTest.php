@@ -169,7 +169,7 @@ class OpsNotificationTest extends TestCase
             $report('Анна', [
                 'status' => Report::STATUS_COMPLETED,
                 'tasks' => [['name' => 'Таска']],
-                'summary' => [Report::SUMMARY_GOOGLE_SHEET => 'https://docs.google.com/x'],
+                'google_sheet_url' => 'https://docs.google.com/x',
             ]),
             $report('Борис', ['status' => Report::STATUS_FAILED, 'error_message' => 'Yaware не відповідає.']),
             $report('Віра', ['status' => Report::STATUS_BLOCKED, 'error_message' => 'У дні є 40 хв робочого часу поза тасками.']),
@@ -177,7 +177,7 @@ class OpsNotificationTest extends TestCase
             $report('Дана', [
                 'status' => Report::STATUS_COMPLETED,
                 'tasks' => [],
-                'summary' => [Report::SUMMARY_RESULT => Report::EMPTY_DAY_RESULT],
+                'empty_day' => true,
             ]),
         ];
 

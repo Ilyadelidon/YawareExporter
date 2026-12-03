@@ -14,7 +14,7 @@
 
 | Тека | Що це | Стек |
 |---|---|---|
-| `backend/` | REST API, черги, планувальник, інтеграції | Laravel 13, PHP 8.3, Sanctum, SQLite |
+| `backend/` | REST API, черги, планувальник, інтеграції | Laravel 13, PHP 8.3, Sanctum, MySQL |
 | `frontend/` | SPA (окремий застосунок, не Blade) | Vue 3, Vite 6, PrimeVue 4, Pinia |
 | `app/` | Воркер вивантаження звітів | Node + Playwright, Python + openpyxl |
 

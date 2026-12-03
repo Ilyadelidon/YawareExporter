@@ -30,6 +30,12 @@ class YawareWorker
 
         $employee = $report->employee;
 
+        // Таски йдуть файлом, а не змінною середовища: Linux обмежує один
+        // рядок оточення 128 КБ, і день з довгими коментарями до тасок падав
+        // би з «Argument list too long» ще до старту воркера.
+        $tasksFile = $outputDirectory.DIRECTORY_SEPARATOR.'.yaware-tasks-input.json';
+        File::put($tasksFile, json_encode($this->workerTasks($tasks), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+
         $process = new Process(
             [config('yaware.node_binary'), config('yaware.worker_script')],
             config('yaware.worker_cwd'),
@@ -43,7 +49,7 @@ class YawareWorker
                 'YAWARE_HEADLESS' => config('yaware.headless') ? 'true' : 'false',
                 // Історична назва змінної воркера: сюди йдуть таски будь-якого
                 // трекера — форма однакова, і Excel-скрипт про різницю не знає.
-                'YAWARE_TRELLO_TASKS' => json_encode($this->workerTasks($tasks), JSON_UNESCAPED_UNICODE),
+                'YAWARE_TRELLO_TASKS_FILE' => $tasksFile,
             ],
             null,
             (float) config('yaware.timeout'),
@@ -55,6 +61,8 @@ class YawareWorker
             return $this->parseResult($process->getOutput());
         } catch (Throwable $exception) {
             throw $this->failure($report, $process, $exception);
+        } finally {
+            File::delete($tasksFile);
         }
     }
 

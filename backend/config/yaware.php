@@ -1,6 +1,18 @@
 <?php
 
+// Розкладка xlsx-звіту — спільна з воркером (app/report-layout.json): він за
+// нею будує файл, а бекенд шукає таблицю тасок у денній вкладці Google
+// Таблиці. Запасні значення — на випадок, якщо файл недоступний.
+$layoutFile = dirname(env('YAWARE_WORKER_SCRIPT', base_path('../app/scripts/export-yaware-xls.mjs')), 2).'/report-layout.json';
+$layout = is_file($layoutFile) ? json_decode((string) file_get_contents($layoutFile), true) : null;
+
 return [
+    'layout' => (is_array($layout) ? $layout : []) + [
+        'summaryStartColumnIndex' => 20,
+        'taskTableStartColumnIndex' => 25,
+        'taskTableStartRowIndex' => 3,
+    ],
+
     // Запуск Node-воркера (Playwright-скрипт з каталогу app/).
     // Воркер логіниться кредами конкретного працівника (employees.yaware_password) —
     // глобального сервісного акаунта Yaware немає.

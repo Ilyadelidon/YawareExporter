@@ -18,45 +18,28 @@ use Throwable;
 class ReportSheetPublisher
 {
     /**
-     * Маркер у попередженні звіту: день не потрапив у таблицю саме через
-     * помилку (а не через невимкнену інтеграцію). За ним OpsMonitor знаходить
-     * звіти, які треба долити, тому текст попередження має його містити.
-     */
-    public const FAILED_MARKER = 'не вивантажено в Google Таблицю';
-
-    /**
-     * Готовий звіт, день якого не потрапив у таблицю через помилку. Критерій
-     * спільний для монітора (сповістити) і команди reports:sync-google
-     * (долити), тому живе тут, а не дублюється в обох.
-     */
-    public static function uploadFailed(Report $report): bool
-    {
-        $warnings = ($report->summary ?? [])[Report::SUMMARY_WARNINGS] ?? '';
-
-        return is_string($warnings) && str_contains($warnings, self::FAILED_MARKER);
-    }
-
-    /**
-     * Помилки не блокують звіт — лише повертаються попередженнями.
+     * Помилки не блокують звіт. Невдале вивантаження повертається окремо від
+     * попереджень: саме за ним (Report::sheetUploadFailed()) монітор знаходить
+     * звіти, які треба долити, а reports:sync-google їх доливає.
      *
-     * @return array{0: ?string, 1: array<int, string>} [URL вкладки, попередження]
+     * @return array{0: ?string, 1: array<int, string>, 2: ?string} [URL вкладки, попередження, помилка вивантаження]
      */
     public function publish(Report $report, string $excelPath): array
     {
         // День без тасок у таблицю не йде: рознести в місячний аркуш нічого,
         // а денна вкладка лишилась би з порожньою таблицею тасок. Excel-файл
         // звіту при цьому нікуди не дівається.
-        // Формулювання навмисно без FAILED_MARKER: це свідомий пропуск, а не
-        // помилка вивантаження, і монітор не має бачити в ньому інцидент.
+        // Це свідомий пропуск, а не помилка вивантаження, тож іде звичайним
+        // попередженням: монітор не має бачити в ньому інцидент.
         if ($report->hasNoTasks()) {
-            return [null, ['тасок за день немає або не вистачає — денну вкладку в Google Таблицю не додано.']];
+            return [null, ['тасок за день немає або не вистачає — денну вкладку в Google Таблицю не додано.'], null];
         }
 
         // Персональна таблиця користувача, за яким закріплений працівник звіту.
         $sheets = GoogleSheetsService::forUser($report->employee?->user);
 
         if (! $sheets->isConfigured()) {
-            return [null, ['Google Таблицю не підключено (авторизація на /google/auth + персональна таблиця на сторінці «Інтеграції») — звіт не вивантажено.']];
+            return [null, ['Google Таблицю не підключено (авторизація на /google/auth + персональна таблиця на сторінці «Інтеграції») — звіт не вивантажено.'], null];
         }
 
         $dayTitle = $report->report_date->format('d.m.Y');
@@ -65,19 +48,19 @@ class ReportSheetPublisher
         try {
             $url = $sheets->uploadReportSheet($excelPath, $dayTitle, $reportDate);
         } catch (Throwable $exception) {
-            Log::warning("Звіт #{$report->id} ".self::FAILED_MARKER.": {$exception->getMessage()}");
+            Log::warning("Звіт #{$report->id} не вивантажено в Google Таблицю: {$exception->getMessage()}");
 
-            return [null, ['звіт '.self::FAILED_MARKER.': '.mb_substr($exception->getMessage(), 0, 300)]];
+            return [null, [], mb_substr($exception->getMessage(), 0, 300)];
         }
 
         try {
             $sheets->syncMonthSheet($dayTitle, $reportDate);
 
-            return [$url, []];
+            return [$url, [], null];
         } catch (Throwable $exception) {
             Log::warning("Таски звіту #{$report->id} не рознесено по місячному аркушу: {$exception->getMessage()}");
 
-            return [$url, ['таски не записано в аркуш «Звіт за місяць»: '.mb_substr($exception->getMessage(), 0, 300)]];
+            return [$url, ['таски не записано в аркуш «Звіт за місяць»: '.mb_substr($exception->getMessage(), 0, 300)], null];
         }
     }
 }

@@ -111,6 +111,10 @@ return [
         'template_board_id' => env('TRELLO_TEMPLATE_BOARD_ID'),
         // Часовий пояс, у якому дата звіту трактується як «день» для Start/Due карток.
         'timezone' => env('TRELLO_TIMEZONE', 'Europe/Kyiv'),
+        // Лише для разової команди trello:backfill-report-tasks: спільна
+        // дошка, з якої звіти збирались до персональних токенів.
+        'legacy_token' => env('TRELLO_API_TOKEN'),
+        'legacy_board_id' => env('TRELLO_BOARD_ID'),
     ],
 
 ];

@@ -395,7 +395,7 @@ class OpsHealthcheckTest extends TestCase
             'employee_id' => $this->employee()->id,
             'report_date' => '2026-07-19',
             'status' => Report::STATUS_COMPLETED,
-            'summary' => ['Попередження' => 'звіт не вивантажено в Google Таблицю: HTTP 500 Internal Error'],
+            'sheet_upload_error' => 'HTTP 500 Internal Error',
         ]);
 
         $this->artisan('ops:healthcheck')->assertSuccessful();
@@ -415,10 +415,8 @@ class OpsHealthcheckTest extends TestCase
             'employee_id' => $this->employee()->id,
             'report_date' => '2026-07-19',
             'status' => Report::STATUS_COMPLETED,
-            'summary' => [
-                'Google Таблиця' => 'https://docs.google.com/spreadsheets/d/x/edit#gid=1',
-                'Попередження' => 'офлайн активності за обрану дату відсутні.',
-            ],
+            'google_sheet_url' => 'https://docs.google.com/spreadsheets/d/x/edit#gid=1',
+            'warnings' => ['офлайн активності за обрану дату відсутні.'],
         ]);
 
         $this->artisan('ops:healthcheck')->assertSuccessful();

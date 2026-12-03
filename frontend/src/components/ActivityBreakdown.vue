@@ -1,12 +1,13 @@
 <script setup>
 // Повна розбивка активності за день звіту: таблиця діяльностей з історичної БД
-// (activity_entries) + офлайн активність зі знімка daily_stats.idle_activities.
+// (activity_entries) + офлайн активність (розбір як у xlsx) окремим компонентом.
 import { computed, ref, watch } from 'vue';
 import DataTable from 'primevue/datatable';
 import Column from 'primevue/column';
 import Message from 'primevue/message';
 import client from '../api/client';
 import ProductivityBadge from './ProductivityBadge.vue';
+import OfflineBreakdown from './OfflineBreakdown.vue';
 import { PRODUCTIVITY } from '../constants/productivity';
 import { formatDurationWithSeconds } from '../utils/duration';
 import { pluralUk } from '../utils/plural';
@@ -21,7 +22,6 @@ const props = defineProps({
 const loading = ref(true);
 const errorMessage = ref('');
 const entries = ref([]);
-const dailyStat = ref(null);
 const productivityFilter = ref(null);
 
 const filterOptions = computed(() => {
@@ -50,38 +50,17 @@ const headNote = computed(() => {
   return `${entries.value.length} ${pluralUk(entries.value.length, ['діяльність', 'діяльності', 'діяльностей'])}`;
 });
 
-// idle_activities — знімок таблиці «Офлайн активність» з Yaware: перший рядок
-// заголовки, решта дані; порожні колонки прибираємо.
-const idleTable = computed(() => {
-  const rows = dailyStat.value?.idle_activities;
-  if (!Array.isArray(rows) || rows.length < 2) {
-    return null;
-  }
-  const width = Math.max(...rows.map((row) => row.length));
-  const usedColumns = Array.from({ length: width }, (_, i) => i)
-    .filter((i) => rows.some((row) => String(row[i] ?? '').trim() !== ''));
-  const pick = (row) => usedColumns.map((i) => String(row[i] ?? ''));
-  return { header: pick(rows[0]), rows: rows.slice(1).map(pick) };
-});
-
 async function load() {
   loading.value = true;
   errorMessage.value = '';
   productivityFilter.value = null;
   try {
-    const [activitiesResponse, statsResponse] = await Promise.all([
-      client.get('/stats/activities', {
-        params: { employee_id: props.employeeId, date: props.date },
-      }),
-      client.get('/stats', {
-        params: { date_from: props.date, date_to: props.date, employee_id: props.employeeId },
-      }),
-    ]);
+    const activitiesResponse = await client.get('/stats/activities', {
+      params: { employee_id: props.employeeId, date: props.date },
+    });
     entries.value = activitiesResponse.data.data;
-    dailyStat.value = statsResponse.data.data?.[0] || null;
   } catch (error) {
     entries.value = [];
-    dailyStat.value = null;
     errorMessage.value = error.response?.data?.message || 'Не вдалося завантажити розбивку активності.';
   } finally {
     loading.value = false;
@@ -158,27 +137,7 @@ watch(() => [props.employeeId, props.date, props.version], load, { immediate: tr
       </DataTable>
     </div>
 
-    <template v-if="!loading && idleTable">
-      <div class="section-head sub">
-        <div class="section-head-titles">
-          <h2>Офлайн активність</h2>
-        </div>
-      </div>
-      <div class="panel idle-panel">
-        <table class="idle-table">
-          <thead>
-            <tr>
-              <th v-for="(cell, i) in idleTable.header" :key="i">{{ cell }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(row, r) in idleTable.rows" :key="r">
-              <td v-for="(cell, i) in row" :key="i">{{ cell }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
+    <OfflineBreakdown :employee-id="employeeId" :date="date" :version="version" />
   </section>
 </template>
 
@@ -195,10 +154,6 @@ watch(() => [props.employeeId, props.date, props.version], load, { immediate: tr
   flex-wrap: wrap;
   gap: 10px 16px;
   margin-bottom: 10px;
-}
-
-.section-head.sub {
-  margin-top: 18px;
 }
 
 .section-head-titles {
@@ -302,39 +257,6 @@ watch(() => [props.employeeId, props.date, props.version], load, { immediate: tr
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--ink);
-}
-
-.idle-panel {
-  overflow-x: auto;
-}
-
-.idle-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.idle-table th {
-  text-align: left;
-  font-size: 11.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-}
-
-.idle-table td {
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--line);
-  color: var(--text-dim);
-  vertical-align: top;
-}
-
-.idle-table tr:last-child td {
-  border-bottom: none;
 }
 
 /* Сегментований ряд чипів не вміщається на мобільній ширині — переносимо

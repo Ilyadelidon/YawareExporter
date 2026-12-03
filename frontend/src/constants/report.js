@@ -15,12 +15,8 @@ export function isReportActive(report) {
   return ACTIVE_REPORT_STATUSES.includes(report?.status);
 }
 
-// Службові ключі summary, які додає бекенд (Report::SUMMARY_*).
-export const SUMMARY_KEYS = {
-  result: 'Результат',
-  googleSheet: 'Google Таблиця',
-  warnings: 'Попередження',
-};
+// День без активності в Yaware (report.empty_day): відпустка, лікарняний.
+export const EMPTY_DAY_NOTE = 'День без активності в Yaware — історія і Google Таблиця не оновлювались.';
 
 // Ключі часу з підсумку воркера — показуються окремою смугою, а не рядками.
 export const TIME_KEYS = {

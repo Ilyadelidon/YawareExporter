@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\VisibleToOwner;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -21,7 +22,9 @@ use Illuminate\Support\Collection;
     'neutral_seconds',
     'total_seconds',
     'idle_activities',
+    'offline_analysis',
 ])]
+#[Hidden(['offline_analysis'])]
 class DailyStat extends Model
 {
     use VisibleToOwner;
@@ -31,6 +34,7 @@ class DailyStat extends Model
         return [
             'date' => 'date:Y-m-d',
             'idle_activities' => 'array',
+            'offline_analysis' => 'array',
         ];
     }
 

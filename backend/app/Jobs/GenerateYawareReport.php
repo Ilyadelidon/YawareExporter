@@ -12,16 +12,29 @@ use App\Services\Reports\YawareWorkerException;
 use App\Services\ReportSheetPublisher;
 use App\Services\Tasks\TaskProviders;
 use Illuminate\Bus\Batchable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-class GenerateYawareReport implements ShouldQueue
+class GenerateYawareReport implements ShouldBeUnique, ShouldQueue
 {
     use Batchable, Queueable;
 
-    public int $timeout = 660;
+    // Воркер Yaware має до 600 с (config yaware.timeout), решта — запас на
+    // вивантаження в Google: воно повторюється до чотирьох разів, і з запасом
+    // у хвилину джобу вбивало посеред запису в таблицю. Має лишатися меншим
+    // за retry_after черги (config/queue.php), інакше джобу підхопить другий
+    // воркер, поки перший ще працює.
+    public int $timeout = 900;
+
+    // Одна генерація на звіт: подвійний клік «Сформувати» не ставить другу
+    // джобу, поки перша в черзі або працює. Лок знімається по завершенні;
+    // строк — на випадок, якщо воркер помер і зняти його нікому. Він коротший
+    // за поріг «завислого» звіту в OpsMonitor: коли монітор переведе такий
+    // звіт у failed, перезапуску вже ніщо не заважає.
+    public int $uniqueFor = 1200;
 
     // Друга спроба — лише для збоїв, які повтор може виправити (мережа, Yaware
     // лежить, Chromium впав). Без неї один такий збій о 07:00 губив звіт до
@@ -33,6 +46,11 @@ class GenerateYawareReport implements ShouldQueue
     public const RETRY_DELAY_SECONDS = 600;
 
     public function __construct(public Report $report) {}
+
+    public function uniqueId(): string
+    {
+        return (string) $this->report->getKey();
+    }
 
     public function handle(): void
     {
@@ -50,10 +68,14 @@ class GenerateYawareReport implements ShouldQueue
             return;
         }
 
-        $report->update([
+        // updated_at оновлюємо примусово: друга спроба після вбитої першої
+        // застає звіт уже в processing, і без цього монітор вважав би її
+        // завислою з моменту першого старту (див. OpsMonitor::stuckReports()).
+        $report->forceFill([
             'status' => Report::STATUS_PROCESSING,
             'error_message' => null,
-        ]);
+            'updated_at' => now(),
+        ])->save();
 
         [$tasks, $tasksWarning] = $this->fetchTasks($report);
 
@@ -88,6 +110,9 @@ class GenerateYawareReport implements ShouldQueue
             return;
         }
 
+        // Файл звіту один — рядки попередніх генерацій більше не потрібні.
+        $report->files()->delete();
+
         ReportFile::create([
             'report_id' => $report->id,
             'type' => ReportFile::TYPE_EXCEL,
@@ -102,7 +127,7 @@ class GenerateYawareReport implements ShouldQueue
         // що день перевірено.
         if ($isEmptyDay) {
             app(ReportHistoryService::class)->forgetDay($report);
-            $this->complete($report, [Report::SUMMARY_RESULT => Report::EMPTY_DAY_RESULT], [], $tasks);
+            $this->complete($report, null, [], $tasks, emptyDay: true);
 
             return;
         }
@@ -134,24 +159,23 @@ class GenerateYawareReport implements ShouldQueue
             $warnings[] = $historyWarning;
         }
 
-        [$googleSheetUrl, $googleWarnings] = app(ReportSheetPublisher::class)->publish($report, $result['file']);
+        // Публікатор перевіряє таски звіту, а в моделі поки знімок попередньої
+        // генерації: без цього звіт, уперше сформований без тасок, і після
+        // додавання тасок не потрапляв у Google Таблицю. Зберігає complete().
+        $report->tasks = $tasks;
 
-        if ($googleSheetUrl) {
-            $summary = ($summary ?? []) + [Report::SUMMARY_GOOGLE_SHEET => $googleSheetUrl];
-        }
+        [$googleSheetUrl, $googleWarnings, $uploadError] = app(ReportSheetPublisher::class)->publish($report, $result['file']);
 
         if ($tasksWarning) {
             $warnings[] = $tasksWarning;
         }
 
-        // Попередження Google — останніми: reports:sync-google відрізає
-        // невдале вивантаження від маркера до кінця тексту.
         array_push($warnings, ...$googleWarnings);
 
         // Знімок тасок на момент генерації — готовий звіт показує їх незалежно
         // від того, що змінилося в трекері пізніше; null = знімка немає
         // (таск-трекер був недоступний).
-        $this->complete($report, $summary, $warnings, $tasks);
+        $this->complete($report, $summary, $warnings, $tasks, sheetUrl: $googleSheetUrl, uploadError: $uploadError);
 
         app(ReportNotifier::class)->completed($report, $tasks, $googleSheetUrl);
 
@@ -197,19 +221,29 @@ class GenerateYawareReport implements ShouldQueue
     }
 
     /**
-     * @param  array<string, mixed>|null  $summary
+     * Службові поля записуються всі й щоразу: перегенерований звіт не має
+     * тягнути за собою посилання чи попередження попередньої спроби.
+     *
+     * @param  array<string, mixed>|null  $summary  статистика дня від воркера
      * @param  array<int, string>  $warnings
      */
-    private function complete(Report $report, ?array $summary, array $warnings, ?array $tasks): void
-    {
-        if ($warnings !== []) {
-            $summary = ($summary ?? []) + [Report::SUMMARY_WARNINGS => implode("\n", $warnings)];
-        }
-
+    private function complete(
+        Report $report,
+        ?array $summary,
+        array $warnings,
+        ?array $tasks,
+        bool $emptyDay = false,
+        ?string $sheetUrl = null,
+        ?string $uploadError = null,
+    ): void {
         $report->update([
             'status' => Report::STATUS_COMPLETED,
             'summary' => $summary,
             'tasks' => $tasks,
+            'empty_day' => $emptyDay,
+            'google_sheet_url' => $sheetUrl,
+            'warnings' => $warnings === [] ? null : array_values($warnings),
+            'sheet_upload_error' => $uploadError,
             'generated_at' => now(),
         ]);
     }
@@ -227,6 +261,10 @@ class GenerateYawareReport implements ShouldQueue
         $report->update([
             'status' => Report::STATUS_BLOCKED,
             'summary' => null,
+            'empty_day' => false,
+            'google_sheet_url' => null,
+            'warnings' => null,
+            'sheet_upload_error' => null,
             'tasks' => $tasks,
             'error_message' => $reason.' Поки він не розподілений по тасках, звіт не формується.',
             'generated_at' => null,

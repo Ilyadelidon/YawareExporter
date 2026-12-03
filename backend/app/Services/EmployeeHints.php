@@ -92,7 +92,7 @@ class EmployeeHints
 
         $statuses = Report::where('employee_id', $employeeId)
             ->whereBetween('report_date', [$days[0], end($days)])
-            ->get(['report_date', 'status', 'summary', 'tasks'])
+            ->get(['report_date', 'status', 'empty_day', 'google_sheet_url', 'tasks'])
             ->mapWithKeys(fn (Report $report) => [
                 $report->report_date->toDateString() => $report->isIncomplete() ? self::REPORT_INCOMPLETE : $report->status,
             ]);

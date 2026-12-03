@@ -1,13 +1,28 @@
 <script setup>
 import { computed } from 'vue';
-import { SUMMARY_KEYS, TIME_KEYS } from '../../constants/report';
+import { EMPTY_DAY_NOTE, TIME_KEYS } from '../../constants/report';
 import { parseClock } from '../../utils/duration';
 
-// Підсумок звіту від воркера: смуга часу, розподіл продуктивності і решта
-// рядків summary (разом зі службовими — посилання на таблицю, попередження).
+// Підсумок звіту: смуга часу, розподіл продуктивності і решта рядків summary
+// (статистика дня від воркера), а під ними службове з окремих полів звіту —
+// посилання на вкладку в Google Таблиці і попередження.
 const props = defineProps({
   summary: { type: Object, default: null },
+  report: { type: Object, default: null },
 });
+
+// Попередження генерації плюс причина, з якої день не потрапив у таблицю.
+const warnings = computed(() => {
+  const lines = [...(props.report?.warnings || [])];
+  if (props.report?.sheet_upload_error) {
+    lines.push(`звіт не вивантажено в Google Таблицю: ${props.report.sheet_upload_error}`);
+  }
+  return lines;
+});
+
+const hasContent = computed(() => Boolean(
+  props.summary || props.report?.empty_day || props.report?.google_sheet_url || warnings.value.length,
+));
 
 const timeStrip = computed(() => {
   const summary = props.summary || {};
@@ -33,21 +48,30 @@ const distribution = computed(() => {
 });
 
 const detailRows = computed(() => {
-  if (!props.summary) return [];
   const stripKeys = new Set(Object.values(TIME_KEYS));
-  return Object.entries(props.summary)
+  const rows = Object.entries(props.summary || {})
     .filter(([key]) => !stripKeys.has(key))
     .map(([label, value]) => ({
       label,
       value: value === '' || value === null ? '—' : value,
-      isSheetLink: label === SUMMARY_KEYS.googleSheet && typeof value === 'string' && value.startsWith('https://'),
-      isWarning: label === SUMMARY_KEYS.warnings,
     }));
+
+  if (props.report?.empty_day) {
+    rows.push({ label: 'Результат', value: EMPTY_DAY_NOTE });
+  }
+  if (props.report?.google_sheet_url) {
+    rows.push({ label: 'Google Таблиця', value: props.report.google_sheet_url, isSheetLink: true });
+  }
+  if (warnings.value.length) {
+    rows.push({ label: 'Попередження', value: warnings.value.join('\n'), isWarning: true });
+  }
+
+  return rows;
 });
 </script>
 
 <template>
-  <div v-if="!summary" class="panel empty-panel">
+  <div v-if="!hasContent" class="panel empty-panel">
     Дані звіту ще не сформовано.
   </div>
 

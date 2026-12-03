@@ -88,6 +88,7 @@ Route::middleware(['auth:sanctum', 'not-dismissed'])->group(function () {
 
     Route::get('/stats', [StatsController::class, 'index']);
     Route::get('/stats/activities', [StatsController::class, 'activities']);
+    Route::get('/stats/offline', [StatsController::class, 'offline']);
 
     // «Плани»: працівник бачить проекти, де він учасник, і веде власні задачі;
     // керування проектами — нижче, в адмінській групі.

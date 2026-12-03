@@ -13,7 +13,7 @@ class ReportHistoryService
      * Складає структуровані дані воркера (history-data-*.json) в історичні
      * таблиці. Повторна генерація звіту за той самий день перезаписує дані.
      *
-     * @param  array{stats?: array<string, mixed>, activities?: array<int, array<string, mixed>>, idle_activities?: ?array<int, array<int, string>>}  $history
+     * @param  array{stats?: array<string, mixed>, activities?: array<int, array<string, mixed>>, idle_activities?: ?array<int, array<int, string>>, offline_analysis?: ?array<string, mixed>}  $history
      */
     public function store(Report $report, array $history): DailyStat
     {
@@ -33,6 +33,8 @@ class ReportHistoryService
                     'neutral_seconds' => (int) ($stats['neutral_seconds'] ?? 0),
                     'total_seconds' => (int) ($stats['total_seconds'] ?? 0),
                     'idle_activities' => $history['idle_activities'] ?? null,
+                    // Розбір офлайну з xlsx (рядки, зведення, звірка); старі воркери його не дають.
+                    'offline_analysis' => is_array($history['offline_analysis'] ?? null) ? $history['offline_analysis'] : null,
                 ],
             );
 

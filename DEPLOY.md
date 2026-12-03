@@ -64,8 +64,7 @@ Chromium з кешу Playwright.
   `config/`, додайте її і в шаблон, інакше на наступному деплої її пропустять
 - `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://<домен>`
 - `DB_CONNECTION=mysql` + `DB_HOST`/`DB_PORT`/`DB_DATABASE`/`DB_USERNAME`/`DB_PASSWORD`
-  (розділ 5а). До 2026-09-29 прод жив на SQLite — файл `database/database.sqlite`
-  лишається на сервері як точка відкату
+  (розділ 5а). До 2026-09-29 прод жив на SQLite
 - Перенести секрети: `TRELLO_API_KEY`, `TRELLO_TEMPLATE_BOARD_ID`,
   `GOOGLE_OAUTH_CLIENT_ID`/`GOOGLE_OAUTH_CLIENT_SECRET`,
   `TELEGRAM_BOT_TOKEN`/`TELEGRAM_BOT_USERNAME`/`TELEGRAM_WEBHOOK_SECRET`
@@ -101,6 +100,13 @@ Chromium з кешу Playwright.
 `$tries = 2` сам і повторює звіт через 10 хв, якщо воркер упав не через
 креди, права чи порожній день.
 
+`--timeout` так само лише типове значення: `GenerateYawareReport` задає власний
+`$timeout = 900` (600 с воркеру Yaware + запас на вивантаження в Google).
+`retry_after` черги (`DB_QUEUE_RETRY_AFTER`, типово 960 с) мусить бути більшим
+за найдовшу джобу — інакше другий воркер тієї ж черги підхопить джобу, що ще
+виконується. Якщо в `.env` на сервері задано менше значення, приберіть його
+і виконайте `php artisan config:cache`.
+
 `Restart=always`, `User=www-data` (той самий користувач, під яким ставили
 Chromium). Після деплою нового коду — `systemctl restart` усіх трьох.
 
@@ -114,9 +120,10 @@ Chromium). Після деплою нового коду — `systemctl restart`
 
 Навіщо переїхали: до однієї SQLite-бази одночасно пишуть три queue-воркери,
 PHP-FPM, планувальник, сесії й кеш, і на PHP 8.3 це трималось на двох милицях
-(`ImmediateSQLiteConnection`, `RetryingDatabaseQueue`, див. нижче). MySQL
-знімає саме обмеження «один записувач на всю базу». Обидва класи лишились у
-коді: вони діють лише на SQLite (локальна розробка, тести, відкат).
+(`ImmediateSQLiteConnection`, `RetryingDatabaseQueue`). MySQL знімає саме
+обмеження «один записувач на всю базу». Обидва класи й команду переносу
+`db:copy-from-sqlite` прибрано з коду 2026-11-11 (лишились в історії git):
+SQLite тепер — лише локальна розробка й тести, відкату прода на нього немає.
 
 Особливості, закладені в код:
 
@@ -139,58 +146,13 @@ SQL
 systemctl reload php8.3-fpm
 ```
 
-**Переїзд даних** (сервіс лежить кілька хвилин; `artisan down` зупиняє й
-планувальник). Усі artisan — від `www-data`:
+Переїзд даних із SQLite виконано 2026-09-29 (копія старої бази —
+`/var/backups/teamreporter/pre-mysql-2026-09-29.sqlite`); інструкція переїзду й
+опис режиму WAL лишились в історії git (DEPLOY.md до 2026-11-11).
 
-```bash
-cd /var/www/yaware/backend
-A="sudo -u www-data env HOME=/tmp php artisan"
-$A down
-systemctl stop yaware-queue-logins yaware-queue-default yaware-queue-analysis
-sudo -u www-data sqlite3 database/database.sqlite ".backup /var/backups/teamreporter/pre-mysql.sqlite"
-# у .env: DB_CONNECTION=mysql і DB_* з кроку вище
-$A config:clear
-$A migrate --force
-$A db:copy-from-sqlite database/database.sqlite   # звіряє кількість рядків у кожній таблиці
-$A config:cache
-systemctl reload php8.3-fpm
-systemctl start yaware-queue-logins yaware-queue-default yaware-queue-analysis
-$A up
-```
-
-`db:copy-from-sqlite` переносить рядки з тими самими id і відмовляється
-писати в непорожню базу. Колонки, яких уже немає в міграціях (залишки ранніх
-редакцій), пропускає з попередженням.
-
-**Відкат**: повернути `DB_CONNECTION=sqlite` у `.env`, `config:cache`, reload
-FPM, рестарт воркерів. SQLite-файл під час переїзду не змінюється, але все,
-що записали вже в MySQL, при відкаті лишиться там.
-
-### SQLite у режимі WAL (до 2026-09-29; тепер — лише відкат і локальна розробка)
-
-До бази одночасно пишуть три queue-воркери, PHP-FPM на кожен запит API,
-планувальник і сесії з кешем (`SESSION_DRIVER=database`, `CACHE_STORE=database`).
-У типовому режимі `delete` будь-який запис блокує **всю** базу, і сусідній
-процес падає з `database is locked`. Тому в `config/database.php`:
-
-- `journal_mode = WAL` — читання більше не блокується записом;
-- `busy_timeout = 10000` — процес чекає до 10 с замість миттєвого падіння.
-
-Обидва значення перевизначаються через `DB_JOURNAL_MODE` і `DB_BUSY_TIMEOUT`.
-`synchronous` свідомо лишено за замовчуванням (`FULL`): `NORMAL` швидший, але
-при раптовому вимкненні живлення втрачає останні транзакції.
-
-**Наслідок для експлуатації.** Поруч із `database.sqlite` з'являються
-`database.sqlite-wal` і `database.sqlite-shm`. Свіжі транзакції якийсь час
-лежать саме в `-wal`, тому:
-
-- ❌ `cp database.sqlite backup.sqlite` — більше **не** коректний бекап;
-- ✅ `sqlite3 database/database.sqlite ".backup /root/yaware-$(date +%F).sqlite"` —
-  узгоджена копія, яку можна робити на працюючому сервісі.
-
-Усі три файли мусять належати `www-data`. Тому artisan на проді запускається
-**лише** через `sudo -u www-data HOME=/tmp php artisan …`: запуск від root
-створить `-wal`/`-shm` з власником root, і воркери втратять доступ до бази.
+artisan на проді запускається **лише** через
+`sudo -u www-data HOME=/tmp php artisan …`: файли, створені від root (кеш,
+логи), стають недоступними воркерам.
 
 Перевірити режим:
 `sudo -u www-data HOME=/tmp php artisan tinker --execute='echo DB::select("PRAGMA journal_mode")[0]->journal_mode;'`

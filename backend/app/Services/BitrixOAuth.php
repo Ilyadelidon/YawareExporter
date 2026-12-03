@@ -118,7 +118,13 @@ class BitrixOAuth
         }
 
         if (isset($body['error'])) {
-            throw new RuntimeException(trim($body['error_description'] ?? '') ?: (string) $body['error']);
+            $message = trim($body['error_description'] ?? '') ?: (string) $body['error'];
+
+            // Лише відмова по суті (4xx) означає, що токен більше не дійсний.
+            // Помилка в тілі 5xx — збій на боці Бітрікса, який минеться сам.
+            throw $response->clientError()
+                ? new BitrixTokenRejected($message)
+                : new RuntimeException($message);
         }
 
         $response->throw();

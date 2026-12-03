@@ -21,13 +21,24 @@ class PlanGoogleController extends Controller
     {
         $spreadsheetId = AppSetting::get(AppSetting::PLANS_SPREADSHEET_ID);
         $connected = $sheets->hasGoogleAccount();
+        $title = null;
+
+        if ($connected && $spreadsheetId) {
+            try {
+                $title = $sheets->spreadsheetTitle($spreadsheetId);
+            } catch (Throwable $exception) {
+                // Google недоступний чи відкликав токен — налаштування все одно
+                // мають відкритись, просто без назви таблиці.
+                Log::warning("Не вдалося прочитати назву таблиці планів {$spreadsheetId}: {$exception->getMessage()}");
+            }
+        }
 
         return response()->json(['data' => [
             'account_connected' => $connected,
             // Кому надати доступ редактора в таблиці перед підключенням.
             'account_email' => $connected ? $sheets->accountEmail() : null,
             'spreadsheet_url' => $spreadsheetId ? GoogleSheetsService::spreadsheetUrl($spreadsheetId) : null,
-            'spreadsheet_title' => $connected && $spreadsheetId ? $sheets->spreadsheetTitle($spreadsheetId) : null,
+            'spreadsheet_title' => $title,
             'export' => ExportPlansToGoogle::status(),
         ]]);
     }

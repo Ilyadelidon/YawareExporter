@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Services\EmployeeIntegrations;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class EmployeeController extends Controller
@@ -43,12 +44,30 @@ class EmployeeController extends Controller
 
         $validated = $request->validate([
             'name' => ['sometimes', 'string', 'max:255'],
-            'email' => ['sometimes', 'email', Rule::unique('employees')->ignore($employee)],
+            'email' => [
+                'sometimes',
+                'email',
+                Rule::unique('employees')->ignore($employee),
+                // Пошта їде й в акаунт працівника (див. нижче), тож не має
+                // збігатися з чужим акаунтом.
+                Rule::unique('users', 'email')->ignore($employee->user_id),
+            ],
             'active' => ['sometimes', 'boolean'],
             ...$this->optionalRules(),
+        ], [
+            'email.unique' => 'Ця пошта вже зайнята іншим працівником або акаунтом.',
         ]);
 
-        $employee->update($validated);
+        DB::transaction(function () use ($employee, $validated) {
+            $employee->update($validated);
+
+            // Вхід шукає акаунт за поштою. Якщо змінити її лише в працівника,
+            // перший же вхід за новою адресою створив би другий акаунт — без
+            // інтеграцій, а старий лишився б сиротою з усіма токенами.
+            if ($employee->wasChanged('email') && $employee->user && ! $employee->user->isAdmin()) {
+                $employee->user->update(['email' => $employee->email]);
+            }
+        });
 
         return response()->json(['data' => $employee]);
     }

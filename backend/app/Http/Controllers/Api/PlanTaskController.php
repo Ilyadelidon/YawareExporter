@@ -12,6 +12,7 @@ use App\Services\Plans\PlanTrackers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 
 /**
@@ -22,13 +23,14 @@ class PlanTaskController extends Controller
 {
     public function store(Request $request, PlanProject $project): JsonResponse
     {
+        Gate::authorize('view', $project);
+
         $user = $request->user();
         $memberIds = $project->members()->pluck('employees.id');
 
         if ($user->isAdmin()) {
             $employeeRule = ['required', 'integer', Rule::in($memberIds->all())];
         } else {
-            abort_unless($project->hasMember($user->employee), 403, 'Ви не учасник цього проекту.');
             // Працівник ставить задачу лише собі, що б не прийшло в запиті.
             $request->merge(['employee_id' => $user->employee->id]);
             $employeeRule = ['required', 'integer'];
@@ -60,7 +62,7 @@ class PlanTaskController extends Controller
 
     public function update(Request $request, PlanTask $task): JsonResponse
     {
-        $this->authorizeEdit($request, $task);
+        Gate::authorize('update', $task);
 
         $user = $request->user();
 
@@ -109,7 +111,7 @@ class PlanTaskController extends Controller
 
     public function destroy(Request $request, PlanTask $task): JsonResponse
     {
-        $this->authorizeEdit($request, $task);
+        Gate::authorize('update', $task);
 
         PlanTrackers::remove($task, $request->user());
         $task->delete();
@@ -123,7 +125,7 @@ class PlanTaskController extends Controller
      */
     public function markDay(Request $request, PlanTask $task, string $date): JsonResponse
     {
-        $this->authorizeEdit($request, $task);
+        Gate::authorize('update', $task);
         $this->validateDate($date);
 
         $validated = $request->validate([
@@ -140,7 +142,7 @@ class PlanTaskController extends Controller
 
     public function unmarkDay(Request $request, PlanTask $task, string $date): JsonResponse
     {
-        $this->authorizeEdit($request, $task);
+        Gate::authorize('update', $task);
         $this->validateDate($date);
 
         PlanTaskDay::where('plan_task_id', $task->id)->where('date', $date)->delete();
@@ -155,7 +157,7 @@ class PlanTaskController extends Controller
      */
     public function setCurrent(Request $request, PlanTask $task): JsonResponse
     {
-        $this->authorizeEdit($request, $task);
+        Gate::authorize('update', $task);
 
         $statusChanged = false;
 
@@ -179,16 +181,11 @@ class PlanTaskController extends Controller
 
     public function clearCurrent(Request $request, PlanTask $task): JsonResponse
     {
-        $this->authorizeEdit($request, $task);
+        Gate::authorize('update', $task);
 
         $task->clearCurrentOf($task->employee_id);
 
         return response()->json(['ok' => true]);
-    }
-
-    private function authorizeEdit(Request $request, PlanTask $task): void
-    {
-        abort_unless($task->isEditableBy($request->user()), 403, 'Редагувати можна лише власні задачі.');
     }
 
     private function validateDate(string $date): void

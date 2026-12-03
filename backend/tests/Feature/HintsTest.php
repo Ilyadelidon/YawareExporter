@@ -40,7 +40,7 @@ class HintsTest extends TestCase
         $employee = $this->employee();
         Report::create([
             'employee_id' => $employee->id, 'report_date' => '2026-09-22', 'status' => Report::STATUS_COMPLETED,
-            'summary' => ['Google Таблиця' => 'https://docs.google.com/spreadsheets/d/x/edit'], 'tasks' => [['name' => 'Задача']],
+            'google_sheet_url' => 'https://docs.google.com/spreadsheets/d/x/edit', 'tasks' => [['name' => 'Задача']],
         ]);
         Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-21', 'status' => Report::STATUS_BLOCKED]);
         Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-18', 'status' => Report::STATUS_PROCESSING]);
@@ -60,17 +60,17 @@ class HintsTest extends TestCase
     public function test_completed_report_without_tasks_or_google_counts_as_missing(): void
     {
         $employee = $this->employee();
-        $sheet = ['Google Таблиця' => 'https://docs.google.com/spreadsheets/d/x/edit'];
+        $sheet = 'https://docs.google.com/spreadsheets/d/x/edit';
         $task = [['name' => 'Задача']];
 
         // Повний: таски є і вивантажено в Google.
-        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-22', 'status' => Report::STATUS_COMPLETED, 'summary' => $sheet, 'tasks' => $task]);
+        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-22', 'status' => Report::STATUS_COMPLETED, 'google_sheet_url' => $sheet, 'tasks' => $task]);
         // Тасок немає — ні файлу, ні вкладки.
-        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-21', 'status' => Report::STATUS_COMPLETED, 'summary' => ['Попередження' => 'тасок немає'], 'tasks' => []]);
+        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-21', 'status' => Report::STATUS_COMPLETED, 'warnings' => ['тасок немає'], 'tasks' => []]);
         // Таски є, але Google не прийняв.
-        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-18', 'status' => Report::STATUS_COMPLETED, 'summary' => ['Попередження' => 'не вивантажено'], 'tasks' => $task]);
+        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-18', 'status' => Report::STATUS_COMPLETED, 'sheet_upload_error' => 'HTTP 500', 'tasks' => $task]);
         // День без активності (відпустка) — не пропуск.
-        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-17', 'status' => Report::STATUS_COMPLETED, 'summary' => ['Результат' => Report::EMPTY_DAY_RESULT], 'tasks' => []]);
+        Report::create(['employee_id' => $employee->id, 'report_date' => '2026-09-17', 'status' => Report::STATUS_COMPLETED, 'empty_day' => true, 'tasks' => []]);
 
         Sanctum::actingAs($employee->user);
 

@@ -58,14 +58,11 @@ class SyncReportsToGoogleTest extends TestCase
             'employee_id' => $employee->id,
             'report_date' => '2026-08-20',
             'status' => Report::STATUS_COMPLETED,
-            'summary' => [
-                'Загальний час' => '08:47:08',
-                // Текст помилки Google буває багаторядковим (json тіла
-                // відповіді) — після доливу від нього не має лишитись хвоста.
-                'Попередження' => "офлайн активності за обрану дату відсутні.\n"
-                    ."звіт не вивантажено в Google Таблицю: HTTP request returned status code 500:\n"
-                    .'{"error": {"code": 500,',
-            ],
+            'summary' => ['Загальний час' => '08:47:08'],
+            'warnings' => ['офлайн активності за обрану дату відсутні.'],
+            // Текст помилки Google буває багаторядковим (json тіла
+            // відповіді) — після доливу від нього не має лишитись хвоста.
+            'sheet_upload_error' => "HTTP request returned status code 500:\n".'{"error": {"code": 500,',
         ]);
 
         $path = "reports/{$report->id}/yaware-report-2026-08-20.xlsx";
@@ -127,11 +124,12 @@ class SyncReportsToGoogleTest extends TestCase
 
         $this->artisan('reports:sync-google')->assertSuccessful();
 
-        $summary = $report->fresh()->summary;
+        $report->refresh();
 
-        $this->assertStringEndsWith('#gid='.self::COPIED_SHEET_ID, $summary['Google Таблиця']);
-        // Попередження про невдале вивантаження зникає, решта лишається.
-        $this->assertSame('офлайн активності за обрану дату відсутні.', $summary['Попередження']);
+        $this->assertStringEndsWith('#gid='.self::COPIED_SHEET_ID, $report->google_sheet_url);
+        // Позначка невдалого вивантаження зникає, решта попереджень лишається.
+        $this->assertNull($report->sheet_upload_error);
+        $this->assertSame(['офлайн активності за обрану дату відсутні.'], $report->warnings);
     }
 
     public function test_day_without_tasks_is_not_uploaded(): void
@@ -157,17 +155,18 @@ class SyncReportsToGoogleTest extends TestCase
         $report->tasks = [];
         Http::fake();
 
-        [$url, $warnings] = app(ReportSheetPublisher::class)->publish($report, 'unused.xlsx');
+        [$url, $warnings, $uploadError] = app(ReportSheetPublisher::class)->publish($report, 'unused.xlsx');
 
         $this->assertNull($url);
-        $this->assertStringNotContainsString(ReportSheetPublisher::FAILED_MARKER, implode("\n", $warnings));
+        $this->assertNotEmpty($warnings);
+        $this->assertNull($uploadError);
         Http::assertNothingSent();
     }
 
     public function test_report_already_in_the_sheet_is_not_touched(): void
     {
         $report = $this->reportWithFailedUpload();
-        $report->update(['summary' => ['Google Таблиця' => 'https://docs.google.com/spreadsheets/d/x/edit#gid=1']]);
+        $report->update(['google_sheet_url' => 'https://docs.google.com/spreadsheets/d/x/edit#gid=1', 'sheet_upload_error' => null]);
         Http::fake();
 
         $this->artisan('reports:sync-google')

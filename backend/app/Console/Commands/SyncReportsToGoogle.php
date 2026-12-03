@@ -53,10 +53,14 @@ class SyncReportsToGoogle extends Command
                 continue;
             }
 
-            [$url, $warnings] = $publisher->publish($report, $excelFile->absolutePath());
+            [$url, $warnings, $uploadError] = $publisher->publish($report, $excelFile->absolutePath());
 
             foreach ($warnings as $warning) {
                 $this->warn("{$label}: {$warning}");
+            }
+
+            if ($uploadError !== null) {
+                $this->warn("{$label}: не вивантажено в Google Таблицю: {$uploadError}");
             }
 
             if (! $url) {
@@ -89,55 +93,31 @@ class SyncReportsToGoogle extends Command
             ->where('status', Report::STATUS_COMPLETED)
             ->where('updated_at', '>=', $since)
             ->get()
-            ->filter(fn (Report $report) => ReportSheetPublisher::uploadFailed($report))
+            ->filter(fn (Report $report) => $report->sheetUploadFailed())
             ->values();
     }
 
     /**
-     * Прибирає з підсумку звіту попередження про невдале вивантаження і
-     * ставить посилання на вкладку — щоб у картці звіту не лишалось згадки
-     * про помилку, якої вже немає.
+     * Знімає зі звіту позначку невдалого вивантаження і ставить посилання на
+     * вкладку — щоб у картці звіту не лишалось згадки про помилку, якої вже
+     * немає. Решта попереджень лишається.
      *
      * @param  array<int, string>  $warnings
      */
     private function applyResult(Report $report, string $url, array $warnings): void
     {
-        $summary = $report->summary ?? [];
-
-        $kept = collect(explode("\n", $this->withoutFailureWarning((string) ($summary[Report::SUMMARY_WARNINGS] ?? ''))))
+        $kept = collect($report->warnings ?? [])
             ->merge($warnings)
             ->map(fn (string $line) => trim($line))
             ->filter()
             ->unique()
+            ->values()
             ->all();
 
-        $summary[Report::SUMMARY_GOOGLE_SHEET] = $url;
-
-        if ($kept === []) {
-            unset($summary[Report::SUMMARY_WARNINGS]);
-        } else {
-            $summary[Report::SUMMARY_WARNINGS] = implode("\n", $kept);
-        }
-
-        $report->update(['summary' => $summary]);
-    }
-
-    /**
-     * Відрізає попередження про невдале вивантаження з підсумку. Саме
-     * «відрізає», а не «прибирає рядок»: текст помилки Google буває
-     * багаторядковим (json тіла відповіді), а попередження про Google
-     * додаються останніми — тож усе від маркера й до кінця стосується його.
-     */
-    private function withoutFailureWarning(string $warnings): string
-    {
-        $marker = mb_strpos($warnings, ReportSheetPublisher::FAILED_MARKER);
-
-        if ($marker === false) {
-            return $warnings;
-        }
-
-        $lineStart = mb_strrpos(mb_substr($warnings, 0, $marker), "\n");
-
-        return $lineStart === false ? '' : mb_substr($warnings, 0, $lineStart);
+        $report->update([
+            'google_sheet_url' => $url,
+            'sheet_upload_error' => null,
+            'warnings' => $kept === [] ? null : $kept,
+        ]);
     }
 }

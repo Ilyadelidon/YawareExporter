@@ -178,7 +178,7 @@ class OpsMonitor
         $missing = Report::where('status', Report::STATUS_COMPLETED)
             ->where('updated_at', '>=', $now->subDays(self::GOOGLE_UPLOAD_WINDOW_DAYS)->utc()->toDateTimeString())
             ->get()
-            ->filter(fn (Report $report) => ReportSheetPublisher::uploadFailed($report));
+            ->filter(fn (Report $report) => $report->sheetUploadFailed());
 
         if ($missing->isEmpty()) {
             return null;
@@ -196,12 +196,18 @@ class OpsMonitor
      */
     private function stuckReports(CarbonImmutable $now): ?string
     {
+        // Переводимо в failed: з processing звіт не перезапустити ні кнопкою
+        // (API відповідає 409), ні ранковим прогоном, а failed обидва беруть.
         $stuck = Report::where('status', Report::STATUS_PROCESSING)
             ->where('updated_at', '<', $now->subMinutes(self::STUCK_REPORT_MINUTES)->utc())
-            ->count();
+            ->update([
+                'status' => Report::STATUS_FAILED,
+                'error_message' => 'Генерація обірвалась і не завершилась. Сформуйте звіт ще раз.',
+                'updated_at' => now(),
+            ]);
 
         return $stuck > 0
-            ? "Звітів зависло в статусі processing: {$stuck} (довше за ".self::STUCK_REPORT_MINUTES.' хв). Схоже, воркер помер посеред роботи.'
+            ? "Звітів зависло в статусі processing: {$stuck} (довше за ".self::STUCK_REPORT_MINUTES.' хв). Схоже, воркер помер посеред роботи. Позначено як упалі — їх можна сформувати заново.'
             : null;
     }
 

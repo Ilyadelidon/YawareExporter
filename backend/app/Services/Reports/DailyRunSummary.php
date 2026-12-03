@@ -97,7 +97,7 @@ class DailyRunSummary
 
     private function isEmptyDay(Report $report): bool
     {
-        return ($report->summary[Report::SUMMARY_RESULT] ?? null) === Report::EMPTY_DAY_RESULT;
+        return (bool) $report->empty_day;
     }
 
     private function errorMessage(Report $report): string

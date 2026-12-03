@@ -1,5 +1,12 @@
-# Vue 3 + Vite
+# TeamReporter — фронтенд
 
-This template should help get you started developing with Vue 3 in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+SPA сервісу (Vue 3, Vite, PrimeVue, Pinia). Загальний опис проєкту — у
+[README](../README.md).
 
-Learn more about IDE Support for Vue in the [Vue Docs Scaling up Guide](https://vuejs.org/guide/scaling-up/tooling.html#ide-support).
+```bash
+npm ci
+npm run dev      # http://localhost:5173, API — з VITE_API_URL
+npm run build    # збірка в dist/
+npm test         # vitest
+npm run lint     # ESLint
+```

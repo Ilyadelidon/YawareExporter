@@ -6,10 +6,14 @@ use App\Http\Controllers\Controller;
 use App\Models\Report;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class ReportController extends Controller
 {
+    /** Нижня межа дати звіту: давніших днів сервіс не веде. */
+    private const EARLIEST_REPORT_DATE = '2020-01-01';
+
     public function index(Request $request): JsonResponse
     {
         $query = Report::with('employee')
@@ -36,9 +40,9 @@ class ReportController extends Controller
         return response()->json($query->paginate(20));
     }
 
-    public function show(Request $request, Report $report): JsonResponse
+    public function show(Report $report): JsonResponse
     {
-        abort_unless($report->isVisibleTo($request->user()), 403);
+        Gate::authorize('view', $report);
 
         return response()->json([
             'data' => $report->load(['employee', 'files']),
@@ -49,16 +53,29 @@ class ReportController extends Controller
     {
         $user = $request->user();
 
+        // Звіт за день, який ще не настав (за Києвом) або якого в Yaware вже
+        // немає, лише займе чергу на кілька хвилин браузерної сесії.
+        $dateRules = [
+            'required',
+            'date_format:Y-m-d',
+            'after_or_equal:'.self::EARLIEST_REPORT_DATE,
+            'before_or_equal:'.now('Europe/Kyiv')->toDateString(),
+        ];
+        $dateMessages = [
+            'report_date.before_or_equal' => 'Звіт можна сформувати лише за сьогодні або минулий день.',
+            'report_date.after_or_equal' => 'Занадто давня дата звіту.',
+        ];
+
         if ($user->isAdmin()) {
             $validated = $request->validate([
                 'employee_id' => ['required', 'exists:employees,id'],
-                'report_date' => ['required', 'date_format:Y-m-d'],
-            ]);
+                'report_date' => $dateRules,
+            ], $dateMessages);
             $employeeId = $validated['employee_id'];
         } else {
             $validated = $request->validate([
-                'report_date' => ['required', 'date_format:Y-m-d'],
-            ]);
+                'report_date' => $dateRules,
+            ], $dateMessages);
             $employeeId = $user->employee?->id;
             abort_unless($employeeId, 403, 'До вашого акаунта не привʼязано працівника Yaware.');
         }
@@ -83,9 +100,9 @@ class ReportController extends Controller
         return response()->json(['data' => $report->load('employee')], 201);
     }
 
-    public function download(Request $request, Report $report): BinaryFileResponse
+    public function download(Report $report): BinaryFileResponse
     {
-        abort_unless($report->isVisibleTo($request->user()), 403);
+        Gate::authorize('view', $report);
         abort_unless($report->files()->exists(), 404, 'Файл звіту ще не згенеровано.');
 
         $file = $report->excelFile();

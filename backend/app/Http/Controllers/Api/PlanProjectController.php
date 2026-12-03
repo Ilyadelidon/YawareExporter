@@ -11,6 +11,7 @@ use App\Services\Plans\PlanTaskPresenter;
 use App\Support\Month;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 /**
  * Проекти «Планів». Створює, перейменовує й наповнює учасниками лише
@@ -36,7 +37,7 @@ class PlanProjectController extends Controller
      */
     public function show(Request $request, PlanProject $project): JsonResponse
     {
-        abort_unless($project->isVisibleTo($request->user()), 403, 'Ви не учасник цього проекту.');
+        Gate::authorize('view', $project);
 
         $validated = $request->validate([
             'month' => ['nullable', 'date_format:Y-m'],

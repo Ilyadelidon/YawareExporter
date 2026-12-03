@@ -432,7 +432,7 @@ class BitrixService implements TaskProvider
             // оновлюємо і повторюємо рівно один раз.
             if (! $refreshed && $response->status() === 401) {
                 $refreshed = true;
-                $this->refreshToken();
+                $this->refreshToken(force: true);
 
                 continue;
             }
@@ -462,15 +462,20 @@ class BitrixService implements TaskProvider
      * трьома воркерами, а refresh_token одноразовий — два одночасні оновлення
      * зробили б доступ недійсним.
      */
-    private function refreshToken(): void
+    private function refreshToken(bool $force = false): void
     {
         $lock = Cache::lock("bitrix.refresh.{$this->account->id}", 20);
+        $staleToken = $this->account->access_token;
 
-        $lock->block(15, function () {
+        $lock->block(15, function () use ($force, $staleToken) {
             $this->account->refresh();
 
-            // Поки чекали лок, сусідній процес міг уже все оновити.
-            if (! $this->account->needsRefresh()) {
+            // Поки чекали лок, сусідній процес міг уже все оновити. $force —
+            // портал відхилив токен раніше строку (401): тоді оновлюємо, навіть
+            // якщо за годинником він ще живий, — хіба що його вже замінили.
+            $replaced = $this->account->access_token !== $staleToken;
+
+            if (! $this->account->needsRefresh() && (! $force || $replaced)) {
                 return;
             }
 
@@ -482,9 +487,11 @@ class BitrixService implements TaskProvider
 
             try {
                 $tokens = $oauth->refresh($this->account->refresh_token);
-            } catch (RuntimeException $exception) {
+            } catch (BitrixTokenRejected $exception) {
                 // Refresh-токен живий 30 днів і згорає після відкликання доступу
                 // або перевстановлення застосунку — далі потрібна нова авторизація.
+                // Збій мережі чи 5xx сюди не потрапляє: акаунт лишається, а
+                // наступний запит спробує оновити токен ще раз.
                 $this->account->delete();
 
                 throw new RuntimeException('Бітрікс24 відкликав доступ — підключіть портал заново на сторінці інтеграцій.', 0, $exception);

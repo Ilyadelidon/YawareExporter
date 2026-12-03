@@ -17,15 +17,15 @@ class BackfillReportTrelloTasks extends Command
     {
         // Старі звіти генерувалися саме з legacy-дошки через глобальні креди,
         // тому знімок відновлюємо з неї, а не з поточної дошки користувача.
-        // Глобальний fallback з конфіга знято, тому env читається напряму:
-        // разова команда, змінні задаються тільки на час її запуску.
+        // Через config, а не env(): на проді конфіг закешований, і env() там
+        // повертає null. Після зміни .env потрібен php artisan config:cache.
         $trello = new TrelloService(
-            env('TRELLO_API_TOKEN'),
-            env('TRELLO_BOARD_ID'),
+            config('services.trello.legacy_token'),
+            config('services.trello.legacy_board_id'),
         );
 
         if (! $trello->isConfigured()) {
-            $this->error('Legacy-креди Trello відсутні: задайте env-змінні TRELLO_API_TOKEN і TRELLO_BOARD_ID на час запуску команди.');
+            $this->error('Legacy-креди Trello відсутні: задайте TRELLO_API_TOKEN і TRELLO_BOARD_ID у .env (і оновіть config:cache) на час запуску команди.');
 
             return self::FAILURE;
         }

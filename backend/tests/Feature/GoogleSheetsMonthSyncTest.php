@@ -67,8 +67,13 @@ class GoogleSheetsMonthSyncTest extends TestCase
             $method = $request->method();
 
             // Таски денної вкладки.
-            if ($method === 'GET' && str_contains($url, "'25.07.2026'!V8")) {
+            if ($method === 'GET' && str_contains($url, "'25.07.2026'!AA5")) {
                 return Http::response(['values' => [['Таска А']]]);
+            }
+
+            // Зведення офлайну денної вкладки — рядка «Відміна (без…)» немає.
+            if ($method === 'GET' && str_contains($url, "'25.07.2026'!X1:X")) {
+                return Http::response(['values' => []]);
             }
 
             // Перелік аркушів.
@@ -113,7 +118,7 @@ class GoogleSheetsMonthSyncTest extends TestCase
         Http::fake(function (Request $request) use (&$gridReads) {
             $url = urldecode($request->url());
 
-            if ($request->method() === 'GET' && str_contains($url, "'25.07.2026'!V8")) {
+            if ($request->method() === 'GET' && str_contains($url, "'25.07.2026'!AA5")) {
                 return Http::response(['values' => [['Таска А']]]);
             }
 
@@ -147,7 +152,7 @@ class GoogleSheetsMonthSyncTest extends TestCase
 
             return $ranges["'".self::MONTH_TITLE."'!C2"] === 'Таска А'
                 && $ranges["'".self::MONTH_TITLE."'!H2"] === '=SUM(D2:G2)'
-                && $ranges["'".self::MONTH_TITLE."'!F2"] === "='25.07.2026'!X8";
+                && $ranges["'".self::MONTH_TITLE."'!F2"] === "='25.07.2026'!AC5";
         });
     }
 
@@ -159,7 +164,7 @@ class GoogleSheetsMonthSyncTest extends TestCase
             $url = urldecode($request->url());
 
             // Таска А — дві картки за день (рядки 8 і 10), між ними таска Б.
-            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!V8")) {
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!AA5")) {
                 return Http::response(['values' => [['Таска А'], ['Таска Б'], ['Таска А'], ['Час разом']]]);
             }
 
@@ -188,9 +193,9 @@ class GoogleSheetsMonthSyncTest extends TestCase
                 ->map(fn (array $entry) => $entry['values'][0][0]);
 
             return $ranges["'".self::MONTH_TITLE."'!C2"] === 'Таска А'
-                && $ranges["'".self::MONTH_TITLE."'!E2"] === "='24.07.2026'!X8+'24.07.2026'!X10"
+                && $ranges["'".self::MONTH_TITLE."'!E2"] === "='24.07.2026'!AC5+'24.07.2026'!AC7"
                 && $ranges["'".self::MONTH_TITLE."'!C3"] === 'Таска Б'
-                && $ranges["'".self::MONTH_TITLE."'!E3"] === "='24.07.2026'!X9"
+                && $ranges["'".self::MONTH_TITLE."'!E3"] === "='24.07.2026'!AC6"
                 && ! $ranges->has("'".self::MONTH_TITLE."'!C4");
         });
     }
@@ -204,7 +209,7 @@ class GoogleSheetsMonthSyncTest extends TestCase
         Http::fake(function (Request $request) use ($grid) {
             $url = urldecode($request->url());
 
-            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!V8")) {
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!AA5")) {
                 return Http::response(['values' => [['Таска А']]]);
             }
 
@@ -238,11 +243,77 @@ class GoogleSheetsMonthSyncTest extends TestCase
             // Нова таска — у вставленому рядку 3, підсумок зʼїхав у рядок 4
             // і рахує обидва рядки, а не лише старий діапазон до рядка 2.
             return $ranges["'".self::MONTH_TITLE."'!C3"] === 'Таска А'
-                && $ranges["'".self::MONTH_TITLE."'!E3"] === "='24.07.2026'!X8"
+                && $ranges["'".self::MONTH_TITLE."'!E3"] === "='24.07.2026'!AC5"
                 && $ranges["'".self::MONTH_TITLE."'!D4"] === '=SUM(D2:D3)'
                 && $ranges["'".self::MONTH_TITLE."'!E4"] === '=SUM(E2:E3)'
                 && $ranges["'".self::MONTH_TITLE."'!F4"] === '=SUM(F2:F3)'
                 && $ranges["'".self::MONTH_TITLE."'!G4"] === '=SUM(G2:G3)';
         });
+    }
+
+    public function test_cancel_rows_and_task_numbers_are_written(): void
+    {
+        $grid = $this->grid(false);
+        $grid[2] = [2 => 'Стара таска'];
+
+        Http::fake(function (Request $request) use ($grid) {
+            $url = urldecode($request->url());
+
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!AA5")) {
+                return Http::response(['values' => [['Таска А'], ['Час разом']]]);
+            }
+
+            // «Відміна (без пропущеного…)» — у рядку 120 денної вкладки.
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!X1:X")) {
+                $values = array_fill(0, 119, []);
+                $values[] = ['Відміна (без пропущеного після робочих годин: особисте, пропущене, перерва з 9 до 18)'];
+
+                return Http::response(['values' => $values]);
+            }
+
+            if ($request->method() === 'GET' && str_contains($url, 'fields=sheets.properties')) {
+                return Http::response(['sheets' => [
+                    ['properties' => ['sheetId' => 7, 'index' => 0, 'title' => self::MONTH_TITLE]],
+                ]]);
+            }
+
+            if ($request->method() === 'GET' && str_contains($url, "'".self::MONTH_TITLE."'!A1:AZ")) {
+                return Http::response(['values' => $grid]);
+            }
+
+            return Http::response([]);
+        });
+
+        (new GoogleSheetsService(self::SPREADSHEET_ID))
+            ->syncMonthSheet('24.07.2026', CarbonImmutable::parse('2026-07-24'));
+
+        Http::assertSent(function (Request $request) {
+            if (! str_contains($request->url(), 'values:batchUpdate')) {
+                return false;
+            }
+
+            $ranges = collect($request->data()['data'])->keyBy('range')
+                ->map(fn (array $entry) => $entry['values'][0][0]);
+            $sheet = "'".self::MONTH_TITLE."'!";
+
+            // Таска А — у першому вільному рядку 2, стара таска — рядок 3; № по порядку.
+            return $ranges[$sheet.'C2'] === 'Таска А'
+                && $ranges[$sheet.'A2'] === 1
+                && $ranges[$sheet.'A3'] === 2
+                // Підсумок у рядку 5, під ним відміна і підсумок з відміною.
+                && $ranges[$sheet.'A6'] === 'Відміна'
+                && $ranges[$sheet.'E6'] === "=-'24.07.2026'!AA120"
+                && $ranges[$sheet.'G6'] === '=SUM(D6:F6)'
+                && $ranges[$sheet.'A7'] === 'Загалом з відміною'
+                && $ranges[$sheet.'D7'] === '=D5+D6'
+                && $ranges[$sheet.'E7'] === '=E5+E6'
+                && $ranges[$sheet.'G7'] === '=G5+G6';
+        });
+
+        // Аркуш без цих рядків отримує їхнє оформлення.
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), ':batchUpdate')
+            && ! str_contains($request->url(), 'values:batchUpdate')
+            && isset($request->data()['requests'][0]['repeatCell'])
+            && $request->data()['requests'][0]['repeatCell']['range']['startRowIndex'] === 5);
     }
 }

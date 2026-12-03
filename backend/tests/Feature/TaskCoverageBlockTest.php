@@ -184,8 +184,8 @@ class TaskCoverageBlockTest extends TestCase
         $this->assertSame(Report::STATUS_COMPLETED, $report->status);
         $this->assertSame([], $report->tasks);
         $this->assertSame('08:00:00', $report->summary['Загальний час']);
-        $this->assertStringContainsString('тасок за день немає', $report->summary['Попередження']);
-        $this->assertArrayNotHasKey('Google Таблиця', $report->summary);
+        $this->assertStringContainsString('тасок за день немає', implode("\n", $report->warnings));
+        $this->assertNull($report->google_sheet_url);
         $this->assertSame(0, $report->files()->count());
         $this->assertSame(1, DailyStat::count());
 
@@ -207,6 +207,31 @@ class TaskCoverageBlockTest extends TestCase
         $this->assertSame(Report::STATUS_COMPLETED, $report->status);
         $this->assertSame(1, $report->files()->count());
         $this->assertSame(1, DailyStat::count());
+    }
+
+    /**
+     * Перша генерація була без тасок, працівник їх додав і перегенерував —
+     * вивантаження в Google має дивитись на свіжі таски, а не на знімок
+     * попередньої генерації.
+     */
+    public function test_regeneration_with_new_tasks_is_not_skipped_by_stale_snapshot(): void
+    {
+        $this->workerReturning(0, $this->historyWithActivity());
+        $this->fakeTrello([$this->card()]);
+
+        $report = $this->report();
+        $report->update(['tasks' => []]);
+
+        (new GenerateYawareReport($report))->handle();
+
+        $report->refresh();
+
+        $this->assertSame(Report::STATUS_COMPLETED, $report->status);
+        $this->assertCount(1, $report->tasks);
+        $this->assertStringNotContainsString(
+            'тасок за день немає або не вистачає',
+            implode("\n", $report->warnings ?? []),
+        );
     }
 
     /**
