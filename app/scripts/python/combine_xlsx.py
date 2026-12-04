@@ -443,6 +443,15 @@ def format_clock(seconds):
 # Позначка клітинки «Час на завдання»: формулу підставляємо після розподілу тасок.
 TASK_TIME_TOTAL_PLACEHOLDER = '__TASK_TIME_TOTAL__'
 
+def task_time_sum_formula(column, first_row, last_row):
+    # Вставлений (скопійований) час часто потрапляє в клітинку текстом «1:30:00», а SUM
+    # текст пропускає — підсумок не росте. Тому кожну клітинку перетворюємо на число (--),
+    # а порожню чи нечислову рахуємо як 0. Покроково, без масивів: так формула однаково
+    # працює і в Excel, і в Google Таблицях після конвертації.
+    if last_row < first_row:
+        return '0'
+    return '+'.join(f'IFERROR(--{column}{row},0)' for row in range(first_row, last_row + 1))
+
 def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None):
     # Таблиця офлайн-активностей іде останньою у secondary_rows: заголовок і рядки до кінця.
     header_index = next(
@@ -1593,7 +1602,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
         upsert_formula_cell(
             total_row_element,
             f'{time_column}{total_row_number}',
-            f'SUM({time_column}{first_task_row}:{time_column}{total_row_number - 1})',
+            task_time_sum_formula(time_column, first_task_row, total_row_number - 1),
             style_id=task_total_value_style_id,
         )
         if offline_analysis is not None and offline_analysis.get('reconciliation'):
@@ -1618,7 +1627,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
         upsert_formula_cell(
             total_row_element,
             f'{time_column}{total_row_number}',
-            f'SUM({time_column}{first_task_row}:{time_column}{total_row_number - 1})',
+            task_time_sum_formula(time_column, first_task_row, total_row_number - 1),
             style_id=task_total_value_style_id,
         )
         for task_time_row_element, task_time_reference, task_time_formula, task_time_style_id in task_time_total_cells:
