@@ -443,15 +443,26 @@ def format_clock(seconds):
 # Позначка клітинки «Час на завдання»: формулу підставляємо після розподілу тасок.
 TASK_TIME_TOTAL_PLACEHOLDER = '__TASK_TIME_TOTAL__'
 
-def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None):
+def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None):
     # Таблиця офлайн-активностей іде останньою у secondary_rows: заголовок і рядки до кінця.
     header_index = next(
         (index for index, row in enumerate(rows) if any(cell.get('value') == IDLE_NAME_HEADER for cell in row)),
         None,
     )
+    # Офлайн-таблиця заходить у колонки тасок (Z–AC), тож її назва має стояти нижче
+    # таблиці тасок і рядка «Час разом»: при короткому звіті за день вона наїжджала б на таски.
+    if header_index is not None and min_title_row_number:
+        title_index = header_index - 1
+        missing_rows = min_title_row_number - (title_index + 1)
+        if missing_rows > 0:
+            rows[title_index:title_index] = [[{'value': '', 'isSpacerCell': True}] for _ in range(missing_rows)]
+            header_index += missing_rows
     if header_index is None:
         if not generated_idle_rows:
             return None
+        if min_title_row_number:
+            while len(rows) + 2 < min_title_row_number:
+                rows.append([{'value': '', 'isSpacerCell': True}])
         rows.append([{'value': ''}])
         rows.append([{'value': 'Офлайн активність' if index == 0 else '', 'isSectionTitle': True} for index in range(len(IDLE_TABLE_HEADERS))])
         rows.append([{'value': header} for header in IDLE_TABLE_HEADERS])
@@ -1029,6 +1040,8 @@ with tempfile.TemporaryDirectory() as temp_directory:
     primary_time_total_style_id = create_border_style(styles_root, bold=True, num_fmt_code='[h]:mm:ss', horizontal_alignment='center', include_border=False)
     task_table_header_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, horizontal_alignment='left')
     task_table_cell_style_id = create_border_style(styles_root)
+    # Порожні клітинки «Час» у таблиці тасок — у форматі часу, щоб уписаний вручну час одразу рахувався в «Час разом».
+    task_table_time_cell_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss')
     # Колонки розподілу офлайн-активностей: без рамок; назви колонок — Light Yellow 3, клітинки з часом — Light Gray 3.
     light_yellow_3_fill_id = create_solid_fill(styles_root, 'FFFFF2CC')
     light_gray_3_fill_id = create_solid_fill(styles_root, 'FFF3F3F3')
@@ -1190,11 +1203,18 @@ with tempfile.TemporaryDirectory() as temp_directory:
                         empty_style_id = gap_duration_style_id if column_offset == column_index(PAUSE_COLUMN) else primary_delta_duration_style_id
                         upsert_inline_string(row_element, cell_reference, '', style_id=empty_style_id)
 
+    # Найнижчий можливий рядок «Час разом»: порожні рядки таблиці тасок або всі таски
+    # трекера + «Поза тасками», якщо їх більше. Офлайн-таблиця — через рядок під ним.
+    task_total_row_bound = max(
+        task_table_start_row_index + len(task_table_rows) + 1,
+        task_table_start_row_index + 2 + len(trello_tasks) + 1,
+    )
     offline_analysis = build_idle_table(
         secondary_rows,
         generated_idle_rows,
         primary_employee_name,
         primary_row_count + 1 if primary_row_count >= 3 else None,
+        task_total_row_bound + 2,
     )
 
     # Звірка для сайту — ті самі величини, що формули під зведенням офлайну у файлі:
@@ -1313,7 +1333,12 @@ with tempfile.TemporaryDirectory() as temp_directory:
             cell_value = str(cell_data.get('value', ''))
             cell_reference = f'{column_letter(task_table_start_column_index + offset)}{row_number}'
             upsert_inline_string(row_element, cell_reference, cell_value)
-            style_id = task_table_header_style_id if cell_data.get('isTaskTableHeader') else task_table_cell_style_id
+            if cell_data.get('isTaskTableHeader'):
+                style_id = task_table_header_style_id
+            elif offset == len(row_values) - 1:
+                style_id = task_table_time_cell_style_id
+            else:
+                style_id = task_table_cell_style_id
             for cell in row_element.findall(f'{{{MAIN_NS}}}c'):
                 if cell.attrib.get('r') == cell_reference:
                     cell.attrib['s'] = str(style_id)
@@ -1547,7 +1572,8 @@ with tempfile.TemporaryDirectory() as temp_directory:
         comment_column = column_letter(task_table_start_column_index + 2)
         time_column = column_letter(task_table_start_column_index + 3)
         first_task_row = task_table_start_row_index + 2
-        total_row_number = max(task_table_start_row_index + len(task_table_rows), first_task_row + len(tasks))
+        # «Час разом» — під усіма рядками таблиці тасок (і під тасками, якщо їх більше).
+        total_row_number = max(task_table_start_row_index + len(task_table_rows) + 1, first_task_row + len(tasks))
 
         for offset, task in enumerate(tasks):
             row_number = first_task_row + offset
@@ -1575,6 +1601,26 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 offline_analysis['reconciliation']['task_seconds'] = int(round(sum(task['duration'] for task in tasks) * 86400))
             except Exception:
                 pass
+        for task_time_row_element, task_time_reference, task_time_formula, task_time_style_id in task_time_total_cells:
+            upsert_formula_cell(task_time_row_element, task_time_reference, task_time_formula.replace(TASK_TIME_TOTAL_PLACEHOLDER, f'{time_column}{total_row_number}'), style_id=task_time_style_id)
+    elif task_table_rows and len(task_table_rows) > 1:
+        # Тасок з трекера немає — таблицю заповнюють вручну, тож «Час разом» однаково рахується формулою.
+        task_total_label_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, horizontal_alignment='left')
+        task_total_value_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, num_fmt_code='[h]:mm:ss')
+        name_column = column_letter(task_table_start_column_index + 1)
+        time_column = column_letter(task_table_start_column_index + 3)
+        first_task_row = task_table_start_row_index + 2
+        total_row_number = task_table_start_row_index + len(task_table_rows) + 1
+        total_row_element = ensure_row(sheet_data, total_row_number)
+        for column_index_value in range(task_table_start_column_index, task_table_start_column_index + 4):
+            upsert_styled_blank_cell(total_row_element, f'{column_letter(column_index_value)}{total_row_number}', task_total_label_style_id)
+        upsert_inline_string(total_row_element, f'{name_column}{total_row_number}', 'Час разом', style_id=task_total_label_style_id)
+        upsert_formula_cell(
+            total_row_element,
+            f'{time_column}{total_row_number}',
+            f'SUM({time_column}{first_task_row}:{time_column}{total_row_number - 1})',
+            style_id=task_total_value_style_id,
+        )
         for task_time_row_element, task_time_reference, task_time_formula, task_time_style_id in task_time_total_cells:
             upsert_formula_cell(task_time_row_element, task_time_reference, task_time_formula.replace(TASK_TIME_TOTAL_PLACEHOLDER, f'{time_column}{total_row_number}'), style_id=task_time_style_id)
 
@@ -1639,7 +1685,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
         widest_secondary_row = max((len(row) for row in secondary_rows), default=1)
         widest_task_table_row = max((len(row) for row in task_table_rows), default=1)
         final_end_column = max(end_column, start_column_index + widest_secondary_row - 1, task_table_start_column_index + widest_task_table_row - 1)
-        final_end_row = max(end_row, len(secondary_rows), primary_row_count + 1 if primary_row_count >= 3 else primary_row_count, task_table_start_row_index + len(task_table_rows))
+        final_end_row = max(end_row, len(secondary_rows), primary_row_count + 1 if primary_row_count >= 3 else primary_row_count, task_table_start_row_index + len(task_table_rows) + 1)
         dimension.attrib['ref'] = f'{start_ref}:{column_letter(final_end_column)}{final_end_row}'
 
     worksheet_tree.write(worksheet_path, encoding='utf-8', xml_declaration=True)

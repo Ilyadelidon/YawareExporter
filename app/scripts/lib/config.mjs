@@ -72,7 +72,7 @@ const REPORT_LAYOUT = JSON.parse(readFileSync(path.join(appRoot, 'report-layout.
 export const SUMMARY_START_COLUMN_INDEX = REPORT_LAYOUT.summaryStartColumnIndex;
 export const TASK_TABLE_START_COLUMN_INDEX = REPORT_LAYOUT.taskTableStartColumnIndex;
 export const TASK_TABLE_START_ROW_INDEX = REPORT_LAYOUT.taskTableStartRowIndex;
-export const TASK_TABLE_EMPTY_ROW_COUNT = 10;
+export const TASK_TABLE_EMPTY_ROW_COUNT = 20;
 export const DAY_REPORT_CATEGORIES = [
   { title: 'Нейтрально', keys: ['neutral'] },
   { title: 'Продуктивно', keys: ['productive'] },
