@@ -433,6 +433,24 @@ TASKS_NET_LABEL = 'Підсумок з тасків з відміною (осо�
 def is_cancelled_idle(name, comment):
     return name in SPLIT_IDLE_NAMES or name == MISSED_IDLE_NAME or (name == OTHER_IDLE_NAME and not comment)
 
+def task_overlap_entries(entries, task_intervals):
+    # Частини офлайн-активностей, що припадають на час тасок трекера: пауза між тасками
+    # (обід) і так не входить у час тасок, тож «Відміна» її вдруге не віднімає.
+    # Без тасок трекера (розмітка вручну) або без часу початку — пауза береться повністю.
+    if task_intervals is None:
+        return list(entries)
+    result = []
+    for name, comment, seconds, start in entries:
+        if start is None:
+            result.append((name, comment, seconds, start))
+            continue
+        for interval_start, interval_end in task_intervals:
+            part_start = max(start, interval_start)
+            part_end = min(start + seconds, interval_end)
+            if part_end > part_start:
+                result.append((name, comment, part_end - part_start, part_start))
+    return result
+
 def workday_overlap_seconds(start_seconds, duration_seconds):
     # Частина офлайн-активності, що лягла між 9:00 і 18:00; без часу початку — уся в робочих годинах.
     if start_seconds is None:
@@ -474,7 +492,7 @@ def task_time_sum_formula(column, first_row, last_row):
         return '0'
     return '+'.join(f'IFERROR(--{column}{row},0)' for row in range(first_row, last_row + 1))
 
-def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None):
+def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None, task_intervals=None):
     # Таблиця офлайн-активностей іде останньою у secondary_rows: заголовок і рядки до кінця.
     header_index = next(
         (index for index, row in enumerate(rows) if any(cell.get('value') == IDLE_NAME_HEADER for cell in row)),
@@ -690,7 +708,7 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         # інше без пояснення й пропущене. На «Відміну» посилається загальний звіт за місяць.
         rows.append([spacer()])
         overall_row_number = len(rows) + 1
-        cancelled_entries = [entry for entry in summary_entries if is_cancelled_idle(entry[0], entry[1])]
+        cancelled_entries = task_overlap_entries([entry for entry in summary_entries if is_cancelled_idle(entry[0], entry[1])], task_intervals)
         rows.append(summary_row([
             label('Загалом', bold=True),
             spacer(),
@@ -1293,12 +1311,154 @@ with tempfile.TemporaryDirectory() as temp_directory:
         task_table_start_row_index + len(task_table_rows) + 1,
         task_table_start_row_index + 2 + len(trello_tasks) + 1,
     )
+    # Розподіл рядків активності по тасках трекера — до зведення офлайну: «Відміна»
+    # віднімає лише паузи, що припадають на час тасок.
+    def assign_task_segments():
+        tasks = []
+        for task_data in trello_tasks:
+            tasks.append({
+                'name': str(task_data.get('name', '')),
+                'comment': str(task_data.get('comment', '')),
+                'start': trello_time_fraction(task_data.get('start'), report_date_iso, None),
+                'due': trello_time_fraction(task_data.get('due'), report_date_iso, None),
+                'duration': 0.0,
+            })
+        tasks.sort(key=lambda task: task['start'] if task['start'] is not None else (task['due'] if task['due'] is not None else 0.0))
+
+        # Невідому межу добудовуємо із сусідньої таски: інакше таска без start або due
+        # поглинула б увесь день. Спершу start (зліва направо), потім due.
+        for index, task in enumerate(tasks):
+            if task['start'] is not None:
+                continue
+            previous = tasks[index - 1] if index > 0 else None
+            if previous is None:
+                task['start'] = 0.0
+            elif previous['due'] is not None:
+                task['start'] = previous['due']
+            else:
+                task['start'] = previous['start']
+
+        for index, task in enumerate(tasks):
+            if task['due'] is None:
+                following = tasks[index + 1] if index + 1 < len(tasks) else None
+                task['due'] = following['start'] if following is not None else task['start']
+            task['due'] = max(task['due'], task['start'])
+
+        # Вікно таски — [start, due] плюс grace на хвіст роботи (due рідко ставлять
+        # посекундно). Grace не залазить у наступну таску.
+        for index, task in enumerate(tasks):
+            following = tasks[index + 1] if index + 1 < len(tasks) else None
+            next_start = following['start'] if following is not None else 1.0
+            task['window_end'] = min(task['due'] + task_due_grace, max(next_start, task['due']))
+
+        def row_owner_index(row_start, row_end):
+            # Рядок активності належить тасці з найбільшим перекриттям; якщо він не
+            # потрапляє в жодне вікно — це час поза тасками (-1).
+            # Час у рядках — з точністю до хвилини, тож дія на кілька секунд має
+            # start == end. Така точка на стику двох тасок (вікно попередньої
+            # закінчується там, де починається наступна) потрапляє в обидва вікна —
+            # віддаємо її пізнішій тасці: дія, що почалась у момент старту таски,
+            # належить їй. Інакше після перерви ці рядки ставали окремим блоком
+            # 00:00:00 попередньої таски, відірваним від блоку наступної.
+            point_row = row_end <= row_start
+            best_index = -1
+            best_overlap = 0.0
+            for index, task in enumerate(tasks):
+                if not point_row:
+                    overlap = min(row_end, task['window_end']) - max(row_start, task['start'])
+                else:
+                    overlap = 1.0 if task['start'] <= row_start <= task['window_end'] else 0.0
+                if overlap > best_overlap or (point_row and overlap > 0 and overlap == best_overlap):
+                    best_index = index
+                    best_overlap = overlap
+            return best_index
+
+        rows_info = []
+        for row_number in range(2, primary_row_count + 1):
+            row_element = ensure_row(sheet_data, row_number)
+            row_start = get_numeric_cell_value(row_element, f'G{row_number}')
+            if row_start is None:
+                continue
+            row_end = get_numeric_cell_value(row_element, f'H{row_number}')
+            if row_end is None or row_end < row_start:
+                row_end = row_start
+            rows_info.append((row_number, row_start, row_end, row_owner_index(row_start, row_end)))
+
+        segments = []
+        for row_number, row_start, row_end, task_index in rows_info:
+            previous = segments[-1] if segments else None
+            # Паузи всередині таски (обід, перерва) блок не розривають: їх віднімає
+            # «Відміна», тож випадіння ще й з часу таски знімало б їх двічі.
+            if previous is not None and previous['task_index'] == task_index:
+                previous['last_row'] = row_number
+                previous['end'] = max(previous['end'], row_end)
+            else:
+                segments.append({
+                    'task_index': task_index,
+                    'first_row': row_number,
+                    'last_row': row_number,
+                    'start': row_start,
+                    'end': row_end,
+                })
+
+        # Додаткова перевірка залишку поза тасками: короткий блок (до
+        # task_outside_merge) дописуємо до попередньої таски, інакше табличка
+        # обростає хвилинними рядками «Поза тасками». Якщо попередньої таски ще
+        # не було — беремо найближчу наступну; довгий блок лишається окремо.
+        for segment in segments:
+            segment['owner_index'] = segment['task_index']
+            segment['absorbed'] = False
+
+        for segment_index, segment in enumerate(segments):
+            if segment['task_index'] >= 0:
+                continue
+            if segment['end'] - segment['start'] > task_outside_merge:
+                continue
+            owner_index = -1
+            for previous in reversed(segments[:segment_index]):
+                if previous['owner_index'] >= 0:
+                    owner_index = previous['owner_index']
+                    break
+            if owner_index < 0:
+                for following in segments[segment_index + 1:]:
+                    if following['task_index'] >= 0:
+                        owner_index = following['task_index']
+                        break
+            if owner_index >= 0:
+                segment['owner_index'] = owner_index
+                segment['absorbed'] = True
+
+        # Сусідні блоки, що після поглинання коротких «Поза тасками» належать одній тасці, — один блок.
+        merged_segments = []
+        for segment in segments:
+            previous = merged_segments[-1] if merged_segments else None
+            if previous is not None and previous['owner_index'] == segment['owner_index']:
+                previous['last_row'] = segment['last_row']
+                previous['end'] = max(previous['end'], segment['end'])
+            else:
+                merged_segments.append(dict(segment))
+        segments = merged_segments
+        return tasks, segments
+
+    task_assignment = assign_task_segments() if trello_tasks and primary_row_count >= 2 else None
+    task_intervals = None
+    if task_assignment is not None:
+        task_intervals = []
+        for segment in task_assignment[1]:
+            if segment['owner_index'] < 0:
+                continue
+            block_start = get_numeric_cell_value(ensure_row(sheet_data, segment['first_row']), f"G{segment['first_row']}")
+            block_end = get_numeric_cell_value(ensure_row(sheet_data, segment['last_row']), f"H{segment['last_row']}")
+            if block_start is not None and block_end is not None:
+                task_intervals.append((int(round(block_start * 86400)), int(round(block_end * 86400))))
+
     offline_analysis = build_idle_table(
         secondary_rows,
         generated_idle_rows,
         primary_employee_name,
         primary_row_count + 1 if primary_row_count >= 3 else None,
         task_total_row_bound + 2,
+        task_intervals,
     )
 
     # Звірка для сайту — ті самі величини, що формули під зведенням офлайну у файлі:
@@ -1440,130 +1600,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
 
     # --- Розподіл шкали часу по тасках Trello (колонка I) + табличка тасок ---
     if trello_tasks and primary_row_count >= 2:
-        tasks = []
-        for task_data in trello_tasks:
-            tasks.append({
-                'name': str(task_data.get('name', '')),
-                'comment': str(task_data.get('comment', '')),
-                'start': trello_time_fraction(task_data.get('start'), report_date_iso, None),
-                'due': trello_time_fraction(task_data.get('due'), report_date_iso, None),
-                'duration': 0.0,
-            })
-        tasks.sort(key=lambda task: task['start'] if task['start'] is not None else (task['due'] if task['due'] is not None else 0.0))
-
-        # Невідому межу добудовуємо із сусідньої таски: інакше таска без start або due
-        # поглинула б увесь день. Спершу start (зліва направо), потім due.
-        for index, task in enumerate(tasks):
-            if task['start'] is not None:
-                continue
-            previous = tasks[index - 1] if index > 0 else None
-            if previous is None:
-                task['start'] = 0.0
-            elif previous['due'] is not None:
-                task['start'] = previous['due']
-            else:
-                task['start'] = previous['start']
-
-        for index, task in enumerate(tasks):
-            if task['due'] is None:
-                following = tasks[index + 1] if index + 1 < len(tasks) else None
-                task['due'] = following['start'] if following is not None else task['start']
-            task['due'] = max(task['due'], task['start'])
-
-        # Вікно таски — [start, due] плюс grace на хвіст роботи (due рідко ставлять
-        # посекундно). Grace не залазить у наступну таску.
-        for index, task in enumerate(tasks):
-            following = tasks[index + 1] if index + 1 < len(tasks) else None
-            next_start = following['start'] if following is not None else 1.0
-            task['window_end'] = min(task['due'] + task_due_grace, max(next_start, task['due']))
-
-        def row_owner_index(row_start, row_end):
-            # Рядок активності належить тасці з найбільшим перекриттям; якщо він не
-            # потрапляє в жодне вікно — це час поза тасками (-1).
-            # Час у рядках — з точністю до хвилини, тож дія на кілька секунд має
-            # start == end. Така точка на стику двох тасок (вікно попередньої
-            # закінчується там, де починається наступна) потрапляє в обидва вікна —
-            # віддаємо її пізнішій тасці: дія, що почалась у момент старту таски,
-            # належить їй. Інакше після перерви ці рядки ставали окремим блоком
-            # 00:00:00 попередньої таски, відірваним від блоку наступної.
-            point_row = row_end <= row_start
-            best_index = -1
-            best_overlap = 0.0
-            for index, task in enumerate(tasks):
-                if not point_row:
-                    overlap = min(row_end, task['window_end']) - max(row_start, task['start'])
-                else:
-                    overlap = 1.0 if task['start'] <= row_start <= task['window_end'] else 0.0
-                if overlap > best_overlap or (point_row and overlap > 0 and overlap == best_overlap):
-                    best_index = index
-                    best_overlap = overlap
-            return best_index
-
-        rows_info = []
-        for row_number in range(2, primary_row_count + 1):
-            row_element = ensure_row(sheet_data, row_number)
-            row_start = get_numeric_cell_value(row_element, f'G{row_number}')
-            if row_start is None:
-                continue
-            row_end = get_numeric_cell_value(row_element, f'H{row_number}')
-            if row_end is None or row_end < row_start:
-                row_end = row_start
-            rows_info.append((row_number, row_start, row_end, row_owner_index(row_start, row_end)))
-
-        segments = []
-        for row_number, row_start, row_end, task_index in rows_info:
-            previous = segments[-1] if segments else None
-            # Паузи всередині таски (обід, перерва) блок не розривають: їх віднімає
-            # «Відміна», тож випадіння ще й з часу таски знімало б їх двічі.
-            if previous is not None and previous['task_index'] == task_index:
-                previous['last_row'] = row_number
-                previous['end'] = max(previous['end'], row_end)
-            else:
-                segments.append({
-                    'task_index': task_index,
-                    'first_row': row_number,
-                    'last_row': row_number,
-                    'start': row_start,
-                    'end': row_end,
-                })
-
-        # Додаткова перевірка залишку поза тасками: короткий блок (до
-        # task_outside_merge) дописуємо до попередньої таски, інакше табличка
-        # обростає хвилинними рядками «Поза тасками». Якщо попередньої таски ще
-        # не було — беремо найближчу наступну; довгий блок лишається окремо.
-        for segment in segments:
-            segment['owner_index'] = segment['task_index']
-            segment['absorbed'] = False
-
-        for segment_index, segment in enumerate(segments):
-            if segment['task_index'] >= 0:
-                continue
-            if segment['end'] - segment['start'] > task_outside_merge:
-                continue
-            owner_index = -1
-            for previous in reversed(segments[:segment_index]):
-                if previous['owner_index'] >= 0:
-                    owner_index = previous['owner_index']
-                    break
-            if owner_index < 0:
-                for following in segments[segment_index + 1:]:
-                    if following['task_index'] >= 0:
-                        owner_index = following['task_index']
-                        break
-            if owner_index >= 0:
-                segment['owner_index'] = owner_index
-                segment['absorbed'] = True
-
-        # Сусідні блоки, що після поглинання коротких «Поза тасками» належать одній тасці, — один блок.
-        merged_segments = []
-        for segment in segments:
-            previous = merged_segments[-1] if merged_segments else None
-            if previous is not None and previous['owner_index'] == segment['owner_index']:
-                previous['last_row'] = segment['last_row']
-                previous['end'] = max(previous['end'], segment['end'])
-            else:
-                merged_segments.append(dict(segment))
-        segments = merged_segments
+        tasks, segments = task_assignment
 
         # Блоки тасок: в I — назва (з переносом), у J — час блоку формулою
         # «остання активність блоку − перша дія блоку»; без заливок, обидві колонки з'єднані
