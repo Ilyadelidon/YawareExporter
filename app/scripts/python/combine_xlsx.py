@@ -419,7 +419,28 @@ WORKDAY_START_SECONDS = 9 * 3600
 WORKDAY_END_SECONDS = 18 * 3600
 # Колонка «Час -» основної таблиці (пауза між рядками).
 PAUSE_COLUMN = 'K'
-IDLE_CANCELLED_NAMES = ('Перерва', 'Особисте', MISSED_IDLE_NAME)
+# Офлайн-активності Yaware, що йдуть у «Відміну». У зведенні кожна з них — парою рядків
+# (робочі години / поза ними) і стоїть там навіть з нулями, як у зразку.
+SPLIT_IDLE_NAMES = ('Особисте', 'Перерва', 'Відсутність світла')
+# «Інше» — теж парою, але ділиться за поясненням: у «Відміну» йде лише без коментаря.
+OTHER_IDLE_NAME = 'Інше'
+FIXED_IDLE_NAMES = SPLIT_IDLE_NAMES + (OTHER_IDLE_NAME,)
+WORKDAY_PART_LABEL = 'Під час робочих годин ( з 9 до 18)'
+OFF_HOURS_PART_LABEL = 'Поза робочими годинами'
+UNEXPLAINED_PART_LABEL = 'Без коректного пояснення'
+CANCELLED_TOTAL_LABEL = 'Відміна (особисте, перерва, світло, інше без коректного поясненя)'
+CANCELLED_WORKDAY_LABEL = 'Відміна (особисте, перерва, світло,  інше без кор-о поясненя) з 9 до 18)'
+CANCELLED_OFF_HOURS_LABEL = 'Відміна (поза робочими годинами - особисте, перева, світло, інше без кор-о поясн)'
+TASKS_NET_LABEL = 'Підсумок з тасків з відміною (особистого, перерва, світло, інше без кор. поясненя)'
+
+def is_cancelled_idle(name, comment):
+    return name in SPLIT_IDLE_NAMES or name == MISSED_IDLE_NAME or (name == OTHER_IDLE_NAME and not comment)
+
+def workday_overlap_seconds(start_seconds, duration_seconds):
+    # Частина офлайн-активності, що лягла між 9:00 і 18:00; без часу початку — уся в робочих годинах.
+    if start_seconds is None:
+        return duration_seconds
+    return max(0, min(start_seconds + duration_seconds, WORKDAY_END_SECONDS) - max(start_seconds, WORKDAY_START_SECONDS))
 IDLE_DISTRIBUTION_LABELS = ['1хв', '2хв', '3хв', '4хв', '5хв']
 # Ті самі межі, що й у колонках L–R: (назва, діапазон над назвою, нижня межа в секундах, верхня включно або None,
 # назва згенерованих рядків, що йдуть лише в цю колонку, або None для звичайних офлайн-активностей).
@@ -439,6 +460,10 @@ def generated_kind(name):
 
 def format_clock(seconds):
     return f'{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}'
+
+# Колонка «Коментар» у таблиці тасок (від її першої колонки) і текст порожнього коментаря.
+TASK_COMMENT_OFFSET = 2
+TASK_COMMENT_PLACEHOLDER = 'to fill'
 
 # Позначка клітинки «Час на завдання»: формулу підставляємо після розподілу тасок.
 TASK_TIME_TOTAL_PLACEHOLDER = '__TASK_TIME_TOTAL__'
@@ -556,6 +581,8 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
     # Починається з колонки назви активності (X), над колонкою середнього — підпис «середнє».
     comment_column = column_of('Коментар')
     summary_groups = {}
+    # Кожен рядок таблиці: (назва, коментар, тривалість, початок у секундах).
+    summary_entries = []
     for row in data_rows:
         idle_name = str(row[name_column].get('value', '')).strip() if name_column is not None else ''
         comment = str(row[comment_column].get('value', '')).strip() if comment_column is not None else ''
@@ -568,13 +595,15 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         group[1] += duration_seconds or 0
         if comment and comment not in group[2]:
             group[2].append(comment)
+        row_start = parse_duration_seconds(row[start_column].get('value', '')) if start_column is not None else None
+        summary_entries.append((idle_name, comment, duration_seconds or 0, row_start))
     if summary_groups:
         summary_offset = name_column if name_column is not None else 3
         total_letter = column_letter(start_column_index + summary_offset + 3)
         average_letter = column_letter(start_column_index + summary_offset + 4)
 
-        # Оформлення як у зразку: підписи вирівняні праворуч, частина з них — червоним;
-        # праворуч від значень — червоні примітки (колонка AC).
+        # Оформлення як у зразку: підписи вирівняні праворуч, шрифт чорний;
+        # праворуч від значень — примітки (колонка AC).
         def spacer():
             return {'value': '', 'isSpacerCell': True}
 
@@ -585,7 +614,7 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             return {'value': text, 'summaryRole': 'label', 'bold': bold, 'red': red}
 
         def note(text):
-            return {'value': text, 'summaryRole': 'note', 'red': True}
+            return {'value': text, 'summaryRole': 'note'}
 
         def time_value(formula=None, seconds=None, bold=False, red=False, fill=None):
             cell = {'value': '', 'summaryRole': 'time', 'bold': bold, 'red': red, 'fill': fill}
@@ -598,8 +627,9 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         def number_value(number, bold=False):
             return {'value': '', 'summaryRole': 'number', 'plainNumber': number, 'bold': bold}
 
-        def average_header_row():
-            return summary_row([spacer(), spacer(), spacer(), spacer(), {'value': 'середнє', 'summaryRole': 'header', 'red': True}])
+        def average_header_row(red=False, with_comment=False):
+            comment_header = {'value': 'Коментар', 'summaryRole': 'text'} if with_comment else spacer()
+            return summary_row([spacer(), comment_header, spacer(), spacer(), {'value': 'середнє', 'summaryRole': 'header', 'red': red}])
 
         def stats_row(title, count, total_seconds):
             return summary_row([
@@ -610,60 +640,99 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
                 time_value(seconds=round(total_seconds / count)) if count else spacer(),
             ])
 
-        # Через 2 порожні рядки під таблицею — підпис «середнє», далі по рядку на активність.
-        rows.extend([spacer()] for _ in range(2))
-        rows.append(average_header_row())
-        group_rows = {}
-        for idle_name, (count, total_seconds, comments) in summary_groups.items():
-            rows.append(summary_row([
+        def activity_row(part_label, idle_name, part_entries):
+            # Рядок активності; part_entries — (коментар, секунди) рядків таблиці, що в нього потрапили.
+            # Порожня частина — нулі числами, як у зразку. Підпис частини (робочі години тощо) — ліворуч, у W.
+            count = len(part_entries)
+            total_seconds = sum(seconds for _, seconds in part_entries)
+            comments = []
+            for comment, _ in part_entries:
+                if comment and comment not in comments:
+                    comments.append(comment)
+            cells = [
                 label(idle_name),
                 {'value': ', '.join(comments), 'plain': True},
-                number_value(count),
-                time_value(seconds=total_seconds),
-                time_value(seconds=round(total_seconds / count)),
-            ]))
-            group_rows[idle_name] = len(rows)
+            ]
+            if count:
+                cells += [number_value(count), time_value(seconds=total_seconds), time_value(seconds=round(total_seconds / count))]
+            else:
+                cells += [number_value(0), number_value(0), number_value(0)]
+            part_cell = label(part_label) if part_label else spacer()
+            return [spacer() for _ in range(summary_offset - 1)] + [part_cell] + cells
 
-        # Через 1 порожній рядок — «Загалом» по всіх активностях і «Відміна» по перервах, особистому й пропущеному.
+        # Через 1 порожній рядок під таблицею — підписи «Коментар» і «середнє», далі по рядку на активність.
+        # Особисте, перерва і відсутність світла — парою: у робочі години (9–18) і поза ними;
+        # «Інше» — з поясненням і без. Ці чотири стоять завжди, навіть якщо їх за день не було.
+        rows.append([spacer()])
+        rows.append(average_header_row(red=True, with_comment=True))
+        activity_order = []
+        for idle_name, _, _, _ in summary_entries:
+            if idle_name not in activity_order:
+                activity_order.append(idle_name)
+        activity_order += [idle_name for idle_name in FIXED_IDLE_NAMES if idle_name not in activity_order]
+        for idle_name in activity_order:
+            entries = [entry for entry in summary_entries if entry[0] == idle_name]
+            if idle_name in SPLIT_IDLE_NAMES:
+                workday_part = []
+                off_hours_part = []
+                for _, comment, seconds, row_start in entries:
+                    inside = workday_overlap_seconds(row_start, seconds)
+                    if inside > 0:
+                        workday_part.append((comment, inside))
+                    if seconds - inside > 0:
+                        off_hours_part.append((comment, seconds - inside))
+                rows.append(activity_row(WORKDAY_PART_LABEL, idle_name, workday_part))
+                rows.append(activity_row(OFF_HOURS_PART_LABEL, idle_name, off_hours_part))
+            elif idle_name == OTHER_IDLE_NAME:
+                rows.append(activity_row('', idle_name, [(comment, seconds) for _, comment, seconds, _ in entries if comment]))
+                rows.append(activity_row(UNEXPLAINED_PART_LABEL, idle_name, [(comment, seconds) for _, comment, seconds, _ in entries if not comment]))
+            else:
+                rows.append(activity_row('', idle_name, [(comment, seconds) for _, comment, seconds, _ in entries]))
+
+        # Через 1 порожній рядок — «Загалом» по всіх активностях і «Відміна»: особисте, перерва, світло,
+        # інше без пояснення й пропущене. На «Відміну» посилається загальний звіт за місяць.
         rows.append([spacer()])
         overall_row_number = len(rows) + 1
-        for title, names in (('Загалом', None), ('Відміна', IDLE_CANCELLED_NAMES)):
-            groups = [group for name, group in summary_groups.items() if names is None or name in names]
-            rows.append(summary_row([
-                label(title, bold=True),
-                spacer(),
-                number_value(sum(group[0] for group in groups), bold=True),
-                time_value(seconds=sum(group[1] for group in groups), bold=True),
-            ]))
-        cancelled_cell = f'{total_letter}{len(rows)}'
-
-        # «Відміна» лише в робочі години: частина особистого, пропущеного й перерв, що лягла між 9:00 і 18:00.
-        start_column = column_of('Перша дія')
-        workday_cancelled_seconds = 0
-        for row in data_rows:
-            idle_name = str(row[name_column].get('value', '')).strip() if name_column is not None else ''
-            duration_seconds = row[duration_column].get('durationSeconds') if duration_column is not None else None
-            if idle_name not in IDLE_CANCELLED_NAMES or not duration_seconds or start_column is None:
-                continue
-            row_start = parse_duration_seconds(row[start_column].get('value', ''))
-            if row_start is None:
-                continue
-            workday_cancelled_seconds += max(0, min(row_start + duration_seconds, WORKDAY_END_SECONDS) - max(row_start, WORKDAY_START_SECONDS))
+        cancelled_entries = [entry for entry in summary_entries if is_cancelled_idle(entry[0], entry[1])]
         rows.append(summary_row([
-            label('Відміна (без пропущеного після робочих годин: особисте, пропущене, перерва з 9 до 18)', red=True),
+            label('Загалом', bold=True),
             spacer(),
+            number_value(len(summary_entries), bold=True),
+            time_value(seconds=sum(entry[2] for entry in summary_entries), bold=True),
+        ]))
+        rows.append(summary_row([
+            label(CANCELLED_TOTAL_LABEL, bold=True),
             spacer(),
-            time_value(seconds=workday_cancelled_seconds, red=True),
+            number_value(len(cancelled_entries), bold=True),
+            time_value(seconds=sum(entry[2] for entry in cancelled_entries), bold=True),
             spacer(),
             note('посилання на ці данні для загального звіту'),
         ]))
-        workday_cancelled_cell = f'{total_letter}{len(rows)}'
-        # Час тасок мінус відміна в робочі години; час тасок підставляється після розподілу тасок.
+        cancelled_cell = f'{total_letter}{len(rows)}'
+
+        # «Відміна» окремо в робочі години (9:00–18:00) і поза ними.
+        workday_cancelled_seconds = sum(workday_overlap_seconds(row_start, seconds) for _, _, seconds, row_start in cancelled_entries)
+        off_hours_cancelled_seconds = sum(entry[2] for entry in cancelled_entries) - workday_cancelled_seconds
         rows.append(summary_row([
-            label('Підсумок з тасків з відміною особистого, пропущеного', bold=True, red=True),
+            label(CANCELLED_WORKDAY_LABEL),
             spacer(),
             spacer(),
-            time_value(formula=f'{TASK_TIME_TOTAL_PLACEHOLDER}-{workday_cancelled_cell}', bold=True, red=True),
+            time_value(seconds=workday_cancelled_seconds),
+        ]))
+        workday_cancelled_cell = f'{total_letter}{len(rows)}'
+        rows.append(summary_row([
+            label(CANCELLED_OFF_HOURS_LABEL),
+            spacer(),
+            spacer(),
+            time_value(seconds=off_hours_cancelled_seconds),
+        ]))
+        off_hours_cancelled_cell = f'{total_letter}{len(rows)}'
+        # Час тасок мінус уся відміна; час тасок підставляється після розподілу тасок.
+        rows.append(summary_row([
+            label(TASKS_NET_LABEL, bold=True),
+            spacer(),
+            spacer(),
+            time_value(formula=f'{TASK_TIME_TOTAL_PLACEHOLDER}-{workday_cancelled_cell}-{off_hours_cancelled_cell}', bold=True),
         ]))
 
         # Через 1 порожній рядок — розподіл офлайн-активностей за тривалістю (ті самі межі, що й колонки праворуч від таблиці),
@@ -684,7 +753,12 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             rows.append(stats_row(idle_name, count, total_seconds))
 
         # Одразу під розподілом — звірка: підсумок «Тривалості» нижньої таблиці і «Загалом» зі зведення.
-        offline_table_total_cell = f'{column_letter(start_column_index + duration_column)}{last_data_row_number + 1}' if duration_column is not None else None
+        # «Нижня таблиця» — підсумок колонки «Офлайн час» основної таблиці (як у зразку, K під даними);
+        # без нього — підсумок «Тривалості» таблиці офлайну.
+        if primary_total_row:
+            offline_table_total_cell = f'{PAUSE_COLUMN}{primary_total_row}'
+        else:
+            offline_table_total_cell = f'{column_letter(start_column_index + duration_column)}{last_data_row_number + 1}' if duration_column is not None else None
         rows.append(summary_row([
             label('час офлайн для звірки з нижньої таблиці', bold=True),
             spacer(),
@@ -697,7 +771,7 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             spacer(),
             spacer(),
             time_value(formula=f'{total_letter}{overall_row_number}', bold=True),
-            time_value(formula=f'{total_letter}{len(rows) + 1}-{bottom_check_cell}', bold=True, red=True),
+            time_value(formula=f'{total_letter}{len(rows) + 1}-{bottom_check_cell}', bold=True),
             note('різниця між даними з нижньої таблиці та детальною'),
         ]))
 
@@ -728,7 +802,7 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
 
         # Різниця активності й часу за комп'ютером і звірка її з нижньою таблицею та детальною.
         rows.append(summary_row([
-            label('Різниця між часом за компьютером та активністью', red=True),
+            label('Різниця між часом за компьютером та активністью'),
             spacer(),
             spacer(),
             time_value(formula=f'{activity_time_cell}-{computer_time_cell}', bold=True) if primary_total_row else spacer(),
@@ -736,7 +810,7 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         difference_cell = f'{total_letter}{len(rows)}'
         bottom_row_number = len(rows) + 1
         rows.append(summary_row([
-            label('Час офлайн для звірки з нижніх даних', bold=True, red=True),
+            label('Час офлайн для звірки з нижніх даних', bold=True),
             spacer(),
             spacer(),
             time_value(formula=offline_table_total_cell, bold=True) if offline_table_total_cell else spacer(),
@@ -749,14 +823,14 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             spacer(),
             spacer(),
             time_value(formula=f'{total_letter}{overall_row_number}', bold=True),
-            time_value(formula=f'{total_letter}{bottom_row_number}-{total_letter}{len(rows) + 1}', bold=True, red=True),
+            time_value(formula=f'{total_letter}{bottom_row_number}-{total_letter}{len(rows) + 1}', bold=True),
             note('різниця між даними з нижньої таблиці та детальною'),
         ]))
 
         # Через 1 порожній рядок — «Загальна відміна»: відміна плюс час, якого не видно в нижній таблиці.
         rows.append([spacer()])
         rows.append(summary_row([
-            label('Загальна відміна', bold=True, red=True),
+            label('Загальна відміна', bold=True),
             spacer(),
             spacer(),
             time_value(formula=f'{cancelled_cell}+{report_mismatch_cell}' if report_mismatch_cell else cancelled_cell, bold=True, fill='FFEFEFEF'),
@@ -828,7 +902,7 @@ def idle_analysis(data_rows, column_of, name_column, comment_column, duration_co
             for group in groups.values()
         ],
         'overall': stats([duration for group in groups.values() for duration in group['durations']]),
-        'cancelled': stats([duration for group in groups.values() if group['name'] in IDLE_CANCELLED_NAMES for duration in group['durations']]),
+        'cancelled': stats([row['duration_seconds'] or 0 for row in rows if row['name'] and is_cancelled_idle(row['name'], row['comment'])]),
         'distribution': distribution,
     }
 
@@ -1049,8 +1123,12 @@ with tempfile.TemporaryDirectory() as temp_directory:
     primary_time_total_style_id = create_border_style(styles_root, bold=True, num_fmt_code='[h]:mm:ss', horizontal_alignment='center', include_border=False)
     task_table_header_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, horizontal_alignment='left')
     task_table_cell_style_id = create_border_style(styles_root)
-    # Порожні клітинки «Час» у таблиці тасок — у форматі часу, щоб уписаний вручну час одразу рахувався в «Час разом».
-    task_table_time_cell_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss')
+    # Порожні клітинки «Час» у таблиці тасок — у форматі часу, щоб уписаний вручну час одразу рахувався в підсумок.
+    task_table_time_cell_style_id = create_border_style(styles_root, num_fmt_code='[h]:mm:ss', horizontal_alignment='center')
+    # Порожній коментар до таски — «to fill» на світло-червоному, як у зразку (і в десктоп-версії).
+    task_table_to_fill_style_id = create_border_style(styles_root, fill_id=light_red_fill_id)
+    # Підсумок часу тасок — під таблицею, лише в колонці «Час», без підпису й заливки.
+    task_table_time_total_style_id = create_border_style(styles_root, bold=True, num_fmt_code='[h]:mm:ss', horizontal_alignment='center')
     # Колонки розподілу офлайн-активностей: без рамок; назви колонок — Light Yellow 3, клітинки з часом — Light Gray 3.
     light_yellow_3_fill_id = create_solid_fill(styles_root, 'FFFFF2CC')
     light_gray_3_fill_id = create_solid_fill(styles_root, 'FFF3F3F3')
@@ -1078,7 +1156,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 bold=bool(bold),
                 font_color='FFFF0000' if red else None,
                 num_fmt_code='[h]:mm:ss' if role == 'time' else None,
-                horizontal_alignment={'label': 'right', 'note': 'left', 'index': None}.get(role, 'center'),
+                horizontal_alignment={'label': 'right', 'note': 'left', 'index': None, 'text': None}.get(role, 'center'),
                 include_border=False,
                 font_size='11',
             )
@@ -1341,9 +1419,12 @@ with tempfile.TemporaryDirectory() as temp_directory:
         for offset, cell_data in enumerate(row_values):
             cell_value = str(cell_data.get('value', ''))
             cell_reference = f'{column_letter(task_table_start_column_index + offset)}{row_number}'
-            upsert_inline_string(row_element, cell_reference, cell_value)
+            is_to_fill = not cell_data.get('isTaskTableHeader') and offset == TASK_COMMENT_OFFSET and not cell_value
+            upsert_inline_string(row_element, cell_reference, TASK_COMMENT_PLACEHOLDER if is_to_fill else cell_value)
             if cell_data.get('isTaskTableHeader'):
                 style_id = task_table_header_style_id
+            elif is_to_fill:
+                style_id = task_table_to_fill_style_id
             elif offset == len(row_values) - 1:
                 style_id = task_table_time_cell_style_id
             else:
@@ -1479,71 +1560,53 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 segment['owner_index'] = owner_index
                 segment['absorbed'] = True
 
-        amber_fill_id = create_solid_fill(styles_root, 'FFFFF2CC')
-        grey_fill_id = create_solid_fill(styles_root, 'FFF2F2F2')
-        task_block_plain_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False)
-        task_block_filled_style_id = create_border_style(styles_root, fill_id=amber_fill_id, num_fmt_code='hh:mm:ss', include_border=False)
-        task_block_outside_style_id = create_border_style(styles_root, fill_id=grey_fill_id, num_fmt_code='hh:mm:ss', include_border=False)
-        # Назва таски (колонка I) — з переносом тексту і в шаховому порядку з її часом у J:
-        # де час залитий, назва біла, і навпаки.
-        task_block_name_plain_style_id = create_border_style(styles_root, include_border=False, wrap_text=True)
-        task_block_name_filled_style_id = create_border_style(styles_root, fill_id=amber_fill_id, include_border=False, wrap_text=True)
-        task_block_name_style_ids = {
-            task_block_plain_style_id: task_block_name_filled_style_id,
-            task_block_filled_style_id: task_block_name_plain_style_id,
-            task_block_outside_style_id: task_block_name_plain_style_id,
-        }
+        # Блоки тасок, як у зразку: у J — назва (з переносом), в I — час блоку формулою
+        # «остання активність блоку − перша дія блоку»; без заливок, обидві колонки з'єднані
+        # на всю висоту блоку. Таблиця тасок і підсумок під I посилаються на ці клітинки.
+        task_block_time_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False)
+        task_block_name_style_id = create_border_style(styles_root, include_border=False, wrap_text=True)
 
         outside_duration = 0.0
+        outside_blocks = []
+        for task in tasks:
+            task['blocks'] = []
         merge_references = []
-        for segment_index, segment in enumerate(segments):
-            segment_duration = max(segment['end'] - segment['start'], 0.0)
+        for segment in segments:
+            first_row = segment['first_row']
+            last_row = segment['last_row']
+            block_start = get_numeric_cell_value(ensure_row(sheet_data, first_row), f'G{first_row}')
+            block_end = get_numeric_cell_value(ensure_row(sheet_data, last_row), f'H{last_row}')
+            block_duration = block_end - block_start if block_start is not None and block_end is not None else 0.0
             owner_index = segment['owner_index']
             if owner_index < 0:
-                block_style_id = task_block_outside_style_id
                 block_name = 'Поза тасками'
-                block_duration = segment_duration
-                outside_duration += segment_duration
+                outside_duration += block_duration
+                outside_blocks.append(first_row)
             else:
                 task = tasks[owner_index]
-                block_style_id = task_block_filled_style_id if segment_index % 2 else task_block_plain_style_id
                 block_name = task['name']
-                if segment['absorbed']:
-                    # Блок цілком поза вікном таски, але короткий — зараховуємо його
-                    # повністю тій тасці, з якої працівник щойно вийшов.
-                    block_duration = segment_duration
-                else:
-                    # Блок обрізається по вікну таски: довгий рядок активності не має
-                    # витягувати таску за її due.
-                    block_duration = max(min(segment['end'], task['window_end']) - max(segment['start'], task['start']), 0.0)
-                    leftover = max(segment_duration - block_duration, 0.0)
-                    if leftover <= task_outside_merge:
-                        # Хвіст, що виліз за вікно, теж короткий — лишаємо його тасці.
-                        block_duration = segment_duration
-                    else:
-                        outside_duration += leftover
                 task['duration'] += block_duration
+                task['blocks'].append(first_row)
 
-            # Блок таски: назва в I, час у J — обидві колонки з'єднані на всю висоту блоку.
-            block_name_style_id = task_block_name_style_ids[block_style_id]
-            first_row_element = ensure_row(sheet_data, segment['first_row'])
-            upsert_inline_string(first_row_element, f'I{segment["first_row"]}', block_name, style_id=block_name_style_id)
-            upsert_numeric_cell(first_row_element, f'J{segment["first_row"]}', block_duration, style_id=block_style_id)
-            for row_number in range(segment['first_row'] + 1, segment['last_row'] + 1):
+            first_row_element = ensure_row(sheet_data, first_row)
+            upsert_formula_cell(first_row_element, f'I{first_row}', f'H{last_row}-G{first_row}', style_id=task_block_time_style_id)
+            upsert_inline_string(first_row_element, f'J{first_row}', block_name, style_id=task_block_name_style_id)
+            for row_number in range(first_row + 1, last_row + 1):
                 row_element = ensure_row(sheet_data, row_number)
-                upsert_styled_blank_cell(row_element, f'I{row_number}', block_name_style_id)
-                upsert_styled_blank_cell(row_element, f'J{row_number}', block_style_id)
-            if segment['last_row'] > segment['first_row']:
-                merge_references.append(f'I{segment["first_row"]}:I{segment["last_row"]}')
-                merge_references.append(f'J{segment["first_row"]}:J{segment["last_row"]}')
+                upsert_styled_blank_cell(row_element, f'I{row_number}', task_block_time_style_id)
+                upsert_styled_blank_cell(row_element, f'J{row_number}', task_block_name_style_id)
+            if last_row > first_row:
+                merge_references.append(f'I{first_row}:I{last_row}')
+                merge_references.append(f'J{first_row}:J{last_row}')
 
-        # Під колонкою I, у рядку підсумків основної таблиці, — сума часу блоків із J.
+        # Під колонкою I, у рядку підсумків основної таблиці, — сума всіх блоків (від нижнього до верхнього, як у зразку).
         task_sum_row_number = primary_row_count + 1
+        block_first_rows = [segment['first_row'] for segment in segments]
         upsert_formula_cell(
             ensure_row(sheet_data, task_sum_row_number),
             f'I{task_sum_row_number}',
-            f'SUM(J2:J{primary_row_count})',
-            style_id=primary_time_total_style_id,
+            '+'.join(f'I{row_number}' for row_number in reversed(block_first_rows)) or '0',
+            style_id=task_block_time_style_id,
         )
 
         if merge_references:
@@ -1557,7 +1620,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
             merge_cells.attrib['count'] = str(len(merge_cells))
 
         # Час, не покритий жодною таскою і завеликий, щоб приклеїтись до сусідньої,
-        # показуємо окремим рядком — щоб «Час разом» лишався рівним активному часу
+        # показуємо окремим рядком — щоб підсумок тасок лишався рівним активному часу
         # дня, а не тихо дописувався останній тасці.
         # Менш як пів секунди — це похибка float від різниць часток доби, а не
         # робочий час: такий рядок показав би 00:00:00. Бекенду віддаємо рівно те
@@ -1569,19 +1632,17 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 'name': 'Поза тасками',
                 'comment': '',
                 'duration': outside_duration,
+                'blocks': outside_blocks,
             })
 
-        # Табличка тасок: Назва таски / Коментар / Час + рядок «Час разом».
+        # Табличка тасок: Назва таски / Коментар / Час; час — посилання на блоки таски в I.
         task_wrapped_text_style_id = create_border_style(styles_root, wrap_text=True)
-        task_time_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss')
-        task_total_label_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, horizontal_alignment='left')
-        task_total_value_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, num_fmt_code='hh:mm:ss')
 
         name_column = column_letter(task_table_start_column_index + 1)
         comment_column = column_letter(task_table_start_column_index + 2)
         time_column = column_letter(task_table_start_column_index + 3)
         first_task_row = task_table_start_row_index + 2
-        # «Час разом» — під усіма рядками таблиці тасок (і під тасками, якщо їх більше).
+        # Підсумок — під усіма рядками таблиці тасок (і під тасками, якщо їх більше).
         total_row_number = max(task_table_start_row_index + len(task_table_rows) + 1, first_task_row + len(tasks))
 
         for offset, task in enumerate(tasks):
@@ -1590,20 +1651,19 @@ with tempfile.TemporaryDirectory() as temp_directory:
             upsert_inline_string(row_element, f'{name_column}{row_number}', task['name'], style_id=task_wrapped_text_style_id)
             if task['comment']:
                 upsert_inline_string(row_element, f'{comment_column}{row_number}', task['comment'], style_id=task_wrapped_text_style_id)
-            upsert_numeric_cell(row_element, f'{time_column}{row_number}', task['duration'], style_id=task_time_style_id)
+            elif row_number > task_table_start_row_index + len(task_table_rows):
+                # Рядок нижче заготовлених — «to fill» там ще немає.
+                upsert_inline_string(row_element, f'{comment_column}{row_number}', TASK_COMMENT_PLACEHOLDER, style_id=task_table_to_fill_style_id)
+            if task['blocks']:
+                upsert_formula_cell(row_element, f'{time_column}{row_number}', '+'.join(f'I{block_row}' for block_row in task['blocks']), style_id=task_table_time_cell_style_id)
+            else:
+                upsert_numeric_cell(row_element, f'{time_column}{row_number}', 0, style_id=task_table_time_cell_style_id)
 
-        # Рядок «Час разом» зафарбовується цілком — включно з порожніми клітинками.
-        total_row_element = ensure_row(sheet_data, total_row_number)
-        first_table_column_index = task_table_start_column_index
-        last_table_column_index = task_table_start_column_index + 3
-        for column_index_value in range(first_table_column_index, last_table_column_index + 1):
-            upsert_styled_blank_cell(total_row_element, f'{column_letter(column_index_value)}{total_row_number}', task_total_label_style_id)
-        upsert_inline_string(total_row_element, f'{name_column}{total_row_number}', 'Час разом', style_id=task_total_label_style_id)
         upsert_formula_cell(
-            total_row_element,
+            ensure_row(sheet_data, total_row_number),
             f'{time_column}{total_row_number}',
             task_time_sum_formula(time_column, first_task_row, total_row_number - 1),
-            style_id=task_total_value_style_id,
+            style_id=task_table_time_total_style_id,
         )
         if offline_analysis is not None and offline_analysis.get('reconciliation'):
             try:
@@ -1612,23 +1672,26 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 pass
         for task_time_row_element, task_time_reference, task_time_formula, task_time_style_id in task_time_total_cells:
             upsert_formula_cell(task_time_row_element, task_time_reference, task_time_formula.replace(TASK_TIME_TOTAL_PLACEHOLDER, f'{time_column}{total_row_number}'), style_id=task_time_style_id)
-    elif task_table_rows and len(task_table_rows) > 1:
-        # Тасок з трекера немає — таблицю заповнюють вручну, тож «Час разом» однаково рахується формулою.
-        task_total_label_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, horizontal_alignment='left')
-        task_total_value_style_id = create_border_style(styles_root, fill_id=yellow_fill_id, num_fmt_code='[h]:mm:ss')
-        name_column = column_letter(task_table_start_column_index + 1)
+    else:
+        # Тасок з трекера немає — блоки в I/J розмічають вручну; під I — їхня сума.
+        if primary_row_count >= 2:
+            manual_task_sum_row_number = primary_row_count + 1
+            upsert_formula_cell(
+                ensure_row(sheet_data, manual_task_sum_row_number),
+                f'I{manual_task_sum_row_number}',
+                f'SUM(I2:I{primary_row_count})',
+                style_id=create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False),
+            )
+    if not (trello_tasks and primary_row_count >= 2) and task_table_rows and len(task_table_rows) > 1:
+        # Тасок з трекера немає — таблицю заповнюють вручну, тож підсумок однаково рахується формулою.
         time_column = column_letter(task_table_start_column_index + 3)
         first_task_row = task_table_start_row_index + 2
         total_row_number = task_table_start_row_index + len(task_table_rows) + 1
-        total_row_element = ensure_row(sheet_data, total_row_number)
-        for column_index_value in range(task_table_start_column_index, task_table_start_column_index + 4):
-            upsert_styled_blank_cell(total_row_element, f'{column_letter(column_index_value)}{total_row_number}', task_total_label_style_id)
-        upsert_inline_string(total_row_element, f'{name_column}{total_row_number}', 'Час разом', style_id=task_total_label_style_id)
         upsert_formula_cell(
-            total_row_element,
+            ensure_row(sheet_data, total_row_number),
             f'{time_column}{total_row_number}',
             task_time_sum_formula(time_column, first_task_row, total_row_number - 1),
-            style_id=task_total_value_style_id,
+            style_id=task_table_time_total_style_id,
         )
         for task_time_row_element, task_time_reference, task_time_formula, task_time_style_id in task_time_total_cells:
             upsert_formula_cell(task_time_row_element, task_time_reference, task_time_formula.replace(TASK_TIME_TOTAL_PLACEHOLDER, f'{time_column}{total_row_number}'), style_id=task_time_style_id)
@@ -1681,6 +1744,9 @@ with tempfile.TemporaryDirectory() as temp_directory:
         return centered_style_ids[style_id]
 
     for cell in sheet_data.iter(f'{{{MAIN_NS}}}c'):
+        # Час блоків тасок (колонка I) — без вирівнювання, як у зразку.
+        if split_cell_reference(cell.attrib.get('r', 'A1'))[0] == 'I':
+            continue
         if is_numeric_cell(cell):
             cell.attrib['s'] = str(centered_style_id(int(cell.attrib.get('s', '0'))))
 

@@ -316,4 +316,53 @@ class GoogleSheetsMonthSyncTest extends TestCase
             && isset($request->data()['requests'][0]['repeatCell'])
             && $request->data()['requests'][0]['repeatCell']['range']['startRowIndex'] === 5);
     }
+
+    public function test_cancel_is_taken_from_the_total_cancel_row_of_the_new_format(): void
+    {
+        $grid = $this->grid(false);
+
+        Http::fake(function (Request $request) use ($grid) {
+            $url = urldecode($request->url());
+
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!AA5")) {
+                return Http::response(['values' => [['Таска А'], ['']]]);
+            }
+
+            // Нове зведення: уся відміна в рядку 89, нижче — частини в робочі години і поза ними.
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!X1:X")) {
+                $values = array_fill(0, 88, []);
+                $values[] = ['Відміна (особисте, перерва, світло, інше без коректного поясненя)'];
+                $values[] = ['Відміна (особисте, перерва, світло,  інше без кор-о поясненя) з 9 до 18)'];
+                $values[] = ['Відміна (поза робочими годинами - особисте, перева, світло, інше без кор-о поясн)'];
+
+                return Http::response(['values' => $values]);
+            }
+
+            if ($request->method() === 'GET' && str_contains($url, 'fields=sheets.properties')) {
+                return Http::response(['sheets' => [
+                    ['properties' => ['sheetId' => 7, 'index' => 0, 'title' => self::MONTH_TITLE]],
+                ]]);
+            }
+
+            if ($request->method() === 'GET' && str_contains($url, "'".self::MONTH_TITLE."'!A1:AZ")) {
+                return Http::response(['values' => $grid]);
+            }
+
+            return Http::response([]);
+        });
+
+        (new GoogleSheetsService(self::SPREADSHEET_ID))
+            ->syncMonthSheet('24.07.2026', CarbonImmutable::parse('2026-07-24'));
+
+        Http::assertSent(function (Request $request) {
+            if (! str_contains($request->url(), 'values:batchUpdate')) {
+                return false;
+            }
+
+            $ranges = collect($request->data()['data'])->keyBy('range')
+                ->map(fn (array $entry) => $entry['values'][0][0]);
+
+            return ($ranges["'".self::MONTH_TITLE."'!E6"] ?? null) === "=-'24.07.2026'!AA89";
+        });
+    }
 }

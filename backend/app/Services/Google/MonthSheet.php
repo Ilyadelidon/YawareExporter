@@ -23,8 +23,12 @@ class MonthSheet
 
     private const MONTH_NET_LABEL = 'Загалом з відміною';
 
-    // Рядок зведення офлайну в денній вкладці, з якого береться відміна дня.
-    private const DAY_CANCEL_LABEL_PREFIX = 'Відміна (без пропущеного';
+    // Рядок зведення офлайну в денній вкладці, з якого береться відміна дня:
+    // уся відміна (особисте, перерва, світло, інше без пояснення, пропущене).
+    private const DAY_CANCEL_LABEL = 'Відміна (особисте, перерва, світло, інше без коректного поясненя)';
+
+    // У звітах старого формату — рядок відміни в робочі години.
+    private const LEGACY_DAY_CANCEL_LABEL_PREFIX = 'Відміна (без пропущеного';
 
     public function __construct(private readonly SheetsClient $client) {}
 
@@ -377,8 +381,9 @@ class MonthSheet
     }
 
     /**
-     * Рядок «Відміна (без пропущеного…)» у зведенні офлайну денної вкладки, або
-     * null — у вкладці його немає (день без офлайну або звіт старого формату).
+     * Рядок «Відміна (особисте, перерва, світло, інше…)» у зведенні офлайну денної
+     * вкладки (у звітах старого формату — «Відміна (без пропущеного…)»), або
+     * null — у вкладці його немає (день без офлайну або ще старіший звіт).
      */
     private function dayCancelRow(string $spreadsheetId, string $dayTitle): ?int
     {
@@ -389,13 +394,21 @@ class MonthSheet
             ->throw()
             ->json('values') ?? [];
 
+        $legacyRow = null;
+
         foreach ($rows as $offset => $row) {
-            if (str_starts_with(trim((string) ($row[0] ?? '')), self::DAY_CANCEL_LABEL_PREFIX)) {
+            $label = trim((string) ($row[0] ?? ''));
+
+            if ($label === self::DAY_CANCEL_LABEL) {
                 return $offset + 1;
+            }
+
+            if ($legacyRow === null && str_starts_with($label, self::LEGACY_DAY_CANCEL_LABEL_PREFIX)) {
+                $legacyRow = $offset + 1;
             }
         }
 
-        return null;
+        return $legacyRow;
     }
 
     /**

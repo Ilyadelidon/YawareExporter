@@ -14,7 +14,7 @@ const props = defineProps({
 });
 
 const MISSED = 'Пропущено';
-const CANCELLED_NOTE = 'Перерва, Особисте і Пропущено';
+const CANCELLED_NOTE = 'Особисте, Перерва, Відсутність світла, Інше без пояснення і Пропущено';
 
 const loading = ref(true);
 const errorMessage = ref('');
