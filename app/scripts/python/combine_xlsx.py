@@ -1565,11 +1565,11 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 merged_segments.append(dict(segment))
         segments = merged_segments
 
-        # Блоки тасок: в I — назва (з переносом), у J — час блоку формулою; без заливок,
-        # обидві колонки з'єднані на всю висоту блоку. Блоки йдуть без розривів: кожен
-        # рахується від кінця попереднього (перший — від першої дії), тож паузи між
-        # рядками, зокрема обід, лишаються в тасках, а сума блоків дорівнює «Загальній
-        # активності». Таблиця тасок і підсумок під I посилаються на ці клітинки.
+        # Блоки тасок: в I — назва (з переносом), у J — час блоку формулою
+        # «остання активність блоку − перша дія блоку»; без заливок, обидві колонки з'єднані
+        # на всю висоту блоку. Паузи всередині таски лишаються в ній, а перерва між тасками
+        # (обід) — ні: час на завдання — суто сума тасок. Таблиця тасок і підсумок під I
+        # посилаються на ці клітинки.
         task_block_time_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False)
         task_block_name_style_id = create_border_style(styles_root, include_border=False, wrap_text=True)
 
@@ -1578,21 +1578,13 @@ with tempfile.TemporaryDirectory() as temp_directory:
         for task in tasks:
             task['blocks'] = []
         merge_references = []
-        previous_last_row = None
-        previous_end = None
         for segment in segments:
             first_row = segment['first_row']
             last_row = segment['last_row']
+            block_start = get_numeric_cell_value(ensure_row(sheet_data, first_row), f'G{first_row}')
             block_end = get_numeric_cell_value(ensure_row(sheet_data, last_row), f'H{last_row}')
-            if previous_last_row is None:
-                block_start = get_numeric_cell_value(ensure_row(sheet_data, first_row), f'G{first_row}')
-                block_formula = f'H{last_row}-G{first_row}'
-            else:
-                block_start = previous_end
-                block_formula = f'H{last_row}-H{previous_last_row}'
+            block_formula = f'H{last_row}-G{first_row}'
             block_duration = block_end - block_start if block_start is not None and block_end is not None else 0.0
-            previous_last_row = last_row
-            previous_end = block_end
             owner_index = segment['owner_index']
             if owner_index < 0:
                 block_name = 'Поза тасками'
