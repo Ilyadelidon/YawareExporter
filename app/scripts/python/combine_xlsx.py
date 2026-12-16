@@ -29,9 +29,6 @@ if trello_tasks_path:
 else:
     trello_tasks = json.loads(os.environ.get('TRELLO_TASKS_JSON') or '[]')
 report_date_iso = os.environ.get('REPORT_DATE_ISO', '')
-# Пауза між сусідніми рядками активності, більша за цей поріг, розриває блок таски
-# (наприклад, обідня перерва) — як у ручних звітах.
-task_gap_split = int(os.environ.get('TASK_GAP_SPLIT_MINUTES') or '5') / 1440.0
 # Хвіст активності після due, який ще зараховується тасці: due рідко ставлять посекундно.
 task_due_grace = int(os.environ.get('TASK_DUE_GRACE_MINUTES') or '15') / 1440.0
 # Короткий залишок поза тасками (перемикання, пауза між тасками) не вартий окремого
@@ -1516,12 +1513,9 @@ with tempfile.TemporaryDirectory() as temp_directory:
         segments = []
         for row_number, row_start, row_end, task_index in rows_info:
             previous = segments[-1] if segments else None
-            if (
-                previous is not None
-                and previous['task_index'] == task_index
-                and row_number == previous['last_row'] + 1
-                and row_start - previous['end'] <= task_gap_split
-            ):
+            # Паузи всередині таски (обід, перерва) блок не розривають: їх віднімає
+            # «Відміна», тож випадіння ще й з часу таски знімало б їх двічі.
+            if previous is not None and previous['task_index'] == task_index:
                 previous['last_row'] = row_number
                 previous['end'] = max(previous['end'], row_end)
             else:
@@ -1560,9 +1554,22 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 segment['owner_index'] = owner_index
                 segment['absorbed'] = True
 
-        # Блоки тасок, як у зразку: у J — назва (з переносом), в I — час блоку формулою
-        # «остання активність блоку − перша дія блоку»; без заливок, обидві колонки з'єднані
-        # на всю висоту блоку. Таблиця тасок і підсумок під I посилаються на ці клітинки.
+        # Сусідні блоки, що після поглинання коротких «Поза тасками» належать одній тасці, — один блок.
+        merged_segments = []
+        for segment in segments:
+            previous = merged_segments[-1] if merged_segments else None
+            if previous is not None and previous['owner_index'] == segment['owner_index']:
+                previous['last_row'] = segment['last_row']
+                previous['end'] = max(previous['end'], segment['end'])
+            else:
+                merged_segments.append(dict(segment))
+        segments = merged_segments
+
+        # Блоки тасок: в I — назва (з переносом), у J — час блоку формулою; без заливок,
+        # обидві колонки з'єднані на всю висоту блоку. Блоки йдуть без розривів: кожен
+        # рахується від кінця попереднього (перший — від першої дії), тож паузи між
+        # рядками, зокрема обід, лишаються в тасках, а сума блоків дорівнює «Загальній
+        # активності». Таблиця тасок і підсумок під I посилаються на ці клітинки.
         task_block_time_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False)
         task_block_name_style_id = create_border_style(styles_root, include_border=False, wrap_text=True)
 
@@ -1571,12 +1578,21 @@ with tempfile.TemporaryDirectory() as temp_directory:
         for task in tasks:
             task['blocks'] = []
         merge_references = []
+        previous_last_row = None
+        previous_end = None
         for segment in segments:
             first_row = segment['first_row']
             last_row = segment['last_row']
-            block_start = get_numeric_cell_value(ensure_row(sheet_data, first_row), f'G{first_row}')
             block_end = get_numeric_cell_value(ensure_row(sheet_data, last_row), f'H{last_row}')
+            if previous_last_row is None:
+                block_start = get_numeric_cell_value(ensure_row(sheet_data, first_row), f'G{first_row}')
+                block_formula = f'H{last_row}-G{first_row}'
+            else:
+                block_start = previous_end
+                block_formula = f'H{last_row}-H{previous_last_row}'
             block_duration = block_end - block_start if block_start is not None and block_end is not None else 0.0
+            previous_last_row = last_row
+            previous_end = block_end
             owner_index = segment['owner_index']
             if owner_index < 0:
                 block_name = 'Поза тасками'
@@ -1589,23 +1605,23 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 task['blocks'].append(first_row)
 
             first_row_element = ensure_row(sheet_data, first_row)
-            upsert_formula_cell(first_row_element, f'I{first_row}', f'H{last_row}-G{first_row}', style_id=task_block_time_style_id)
-            upsert_inline_string(first_row_element, f'J{first_row}', block_name, style_id=task_block_name_style_id)
+            upsert_inline_string(first_row_element, f'I{first_row}', block_name, style_id=task_block_name_style_id)
+            upsert_formula_cell(first_row_element, f'J{first_row}', block_formula, style_id=task_block_time_style_id)
             for row_number in range(first_row + 1, last_row + 1):
                 row_element = ensure_row(sheet_data, row_number)
-                upsert_styled_blank_cell(row_element, f'I{row_number}', task_block_time_style_id)
-                upsert_styled_blank_cell(row_element, f'J{row_number}', task_block_name_style_id)
+                upsert_styled_blank_cell(row_element, f'I{row_number}', task_block_name_style_id)
+                upsert_styled_blank_cell(row_element, f'J{row_number}', task_block_time_style_id)
             if last_row > first_row:
                 merge_references.append(f'I{first_row}:I{last_row}')
                 merge_references.append(f'J{first_row}:J{last_row}')
 
-        # Під колонкою I, у рядку підсумків основної таблиці, — сума всіх блоків (від нижнього до верхнього, як у зразку).
+        # Під колонкою I, у рядку підсумків основної таблиці, — сума часу всіх блоків із J.
         task_sum_row_number = primary_row_count + 1
         block_first_rows = [segment['first_row'] for segment in segments]
         upsert_formula_cell(
             ensure_row(sheet_data, task_sum_row_number),
             f'I{task_sum_row_number}',
-            '+'.join(f'I{row_number}' for row_number in reversed(block_first_rows)) or '0',
+            '+'.join(f'J{row_number}' for row_number in reversed(block_first_rows)) or '0',
             style_id=task_block_time_style_id,
         )
 
@@ -1655,7 +1671,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
                 # Рядок нижче заготовлених — «to fill» там ще немає.
                 upsert_inline_string(row_element, f'{comment_column}{row_number}', TASK_COMMENT_PLACEHOLDER, style_id=task_table_to_fill_style_id)
             if task['blocks']:
-                upsert_formula_cell(row_element, f'{time_column}{row_number}', '+'.join(f'I{block_row}' for block_row in task['blocks']), style_id=task_table_time_cell_style_id)
+                upsert_formula_cell(row_element, f'{time_column}{row_number}', '+'.join(f'J{block_row}' for block_row in task['blocks']), style_id=task_table_time_cell_style_id)
             else:
                 upsert_numeric_cell(row_element, f'{time_column}{row_number}', 0, style_id=task_table_time_cell_style_id)
 
@@ -1673,13 +1689,13 @@ with tempfile.TemporaryDirectory() as temp_directory:
         for task_time_row_element, task_time_reference, task_time_formula, task_time_style_id in task_time_total_cells:
             upsert_formula_cell(task_time_row_element, task_time_reference, task_time_formula.replace(TASK_TIME_TOTAL_PLACEHOLDER, f'{time_column}{total_row_number}'), style_id=task_time_style_id)
     else:
-        # Тасок з трекера немає — блоки в I/J розмічають вручну; під I — їхня сума.
+        # Тасок з трекера немає — блоки в I/J розмічають вручну; під I — сума їхнього часу з J.
         if primary_row_count >= 2:
             manual_task_sum_row_number = primary_row_count + 1
             upsert_formula_cell(
                 ensure_row(sheet_data, manual_task_sum_row_number),
                 f'I{manual_task_sum_row_number}',
-                f'SUM(I2:I{primary_row_count})',
+                f'SUM(J2:J{primary_row_count})',
                 style_id=create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False),
             )
     if not (trello_tasks and primary_row_count >= 2) and task_table_rows and len(task_table_rows) > 1:
@@ -1744,8 +1760,8 @@ with tempfile.TemporaryDirectory() as temp_directory:
         return centered_style_ids[style_id]
 
     for cell in sheet_data.iter(f'{{{MAIN_NS}}}c'):
-        # Час блоків тасок (колонка I) — без вирівнювання, як у зразку.
-        if split_cell_reference(cell.attrib.get('r', 'A1'))[0] == 'I':
+        # Блоки тасок (I — назва, J — час) — без вирівнювання, як у зразку.
+        if split_cell_reference(cell.attrib.get('r', 'A1'))[0] in ('I', 'J'):
             continue
         if is_numeric_cell(cell):
             cell.attrib['s'] = str(centered_style_id(int(cell.attrib.get('s', '0'))))
