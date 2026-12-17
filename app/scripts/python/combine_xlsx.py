@@ -418,17 +418,19 @@ WORKDAY_END_SECONDS = 18 * 3600
 PAUSE_COLUMN = 'K'
 # Офлайн-активності Yaware, що йдуть у «Відміну». У зведенні кожна з них — парою рядків
 # (робочі години / поза ними) і стоїть там навіть з нулями, як у зразку.
-SPLIT_IDLE_NAMES = ('Особисте', 'Перерва', 'Відсутність світла')
+# «Пропущено» — так само парою і першим, як у зразку «новий перевірка».
+SPLIT_IDLE_NAMES = (MISSED_IDLE_NAME, 'Особисте', 'Перерва', 'Відсутність світла')
 # «Інше» — теж парою, але ділиться за поясненням: у «Відміну» йде лише без коментаря.
 OTHER_IDLE_NAME = 'Інше'
-FIXED_IDLE_NAMES = SPLIT_IDLE_NAMES + (OTHER_IDLE_NAME,)
 WORKDAY_PART_LABEL = 'Під час робочих годин ( з 9 до 18)'
 OFF_HOURS_PART_LABEL = 'Поза робочими годинами'
+# Пропущене поза робочими годинами працівник пояснює вручну.
+MISSED_OFF_HOURS_PART_LABEL = 'Поза робочими годинами (написати пояснення вручну)'
 UNEXPLAINED_PART_LABEL = 'Без коректного пояснення'
-CANCELLED_TOTAL_LABEL = 'Відміна (особисте, перерва, світло, інше без коректного поясненя)'
-CANCELLED_WORKDAY_LABEL = 'Відміна (особисте, перерва, світло,  інше без кор-о поясненя) з 9 до 18)'
-CANCELLED_OFF_HOURS_LABEL = 'Відміна (поза робочими годинами - особисте, перева, світло, інше без кор-о поясн)'
-TASKS_NET_LABEL = 'Підсумок з тасків з відміною (особистого, перерва, світло, інше без кор. поясненя)'
+CANCELLED_TOTAL_LABEL = 'Відміна (особисте, перерва, світло, інше без коректного поясненя, пропущено)'
+CANCELLED_WORKDAY_LABEL = 'Відміна (особисте, перерва, світло,  інше без кор-о поясненя, пропущено) з 9 до 18)'
+CANCELLED_OFF_HOURS_LABEL = 'Відміна (поза робочими годинами - особисте, перева, світло, інше без кор-о поясн, пропущено)'
+TASKS_NET_LABEL = 'Підсумок з тасків з відміною (особистого, перерва, світло, інше без кор. поясненя, пропущено)'
 
 def is_cancelled_idle(name, comment):
     return name in SPLIT_IDLE_NAMES or name == MISSED_IDLE_NAME or (name == OTHER_IDLE_NAME and not comment)
@@ -676,15 +678,18 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             return [spacer() for _ in range(summary_offset - 1)] + [part_cell] + cells
 
         # Через 1 порожній рядок під таблицею — підписи «Коментар» і «середнє», далі по рядку на активність.
-        # Особисте, перерва і відсутність світла — парою: у робочі години (9–18) і поза ними;
-        # «Інше» — з поясненням і без. Ці чотири стоять завжди, навіть якщо їх за день не було.
+        # Порядок як у зразку: спершу пропущено, особисте, перерва і відсутність світла — парою
+        # (у робочі години 9–18 і поза ними), далі «Неточність явар», решта активностей у порядку
+        # появи, наприкінці «Інше» — з поясненням і без. Пари й «Інше» стоять завжди, навіть з нулями.
         rows.append([spacer()])
         rows.append(average_header_row(red=True, with_comment=True))
-        activity_order = []
+        activity_order = list(SPLIT_IDLE_NAMES)
+        if any(entry[0] == INACCURACY_IDLE_NAME for entry in summary_entries):
+            activity_order.append(INACCURACY_IDLE_NAME)
         for idle_name, _, _, _ in summary_entries:
-            if idle_name not in activity_order:
+            if idle_name not in activity_order and idle_name != OTHER_IDLE_NAME:
                 activity_order.append(idle_name)
-        activity_order += [idle_name for idle_name in FIXED_IDLE_NAMES if idle_name not in activity_order]
+        activity_order.append(OTHER_IDLE_NAME)
         for idle_name in activity_order:
             entries = [entry for entry in summary_entries if entry[0] == idle_name]
             if idle_name in SPLIT_IDLE_NAMES:
@@ -697,7 +702,8 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
                     if seconds - inside > 0:
                         off_hours_part.append((comment, seconds - inside))
                 rows.append(activity_row(WORKDAY_PART_LABEL, idle_name, workday_part))
-                rows.append(activity_row(OFF_HOURS_PART_LABEL, idle_name, off_hours_part))
+                off_hours_label = MISSED_OFF_HOURS_PART_LABEL if idle_name == MISSED_IDLE_NAME else OFF_HOURS_PART_LABEL
+                rows.append(activity_row(off_hours_label, idle_name, off_hours_part))
             elif idle_name == OTHER_IDLE_NAME:
                 rows.append(activity_row('', idle_name, [(comment, seconds) for _, comment, seconds, _ in entries if comment]))
                 rows.append(activity_row(UNEXPLAINED_PART_LABEL, idle_name, [(comment, seconds) for _, comment, seconds, _ in entries if not comment]))
