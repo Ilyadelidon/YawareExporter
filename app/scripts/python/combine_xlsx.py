@@ -416,14 +416,13 @@ WORKDAY_START_SECONDS = 9 * 3600
 WORKDAY_END_SECONDS = 18 * 3600
 # Колонка «Час -» основної таблиці (пауза між рядками).
 PAUSE_COLUMN = 'K'
-# Офлайн-активності Yaware, що йдуть у «Відміну». У зведенні кожна з них — парою рядків
-# (робочі години / поза ними) і стоїть там навіть з нулями, як у зразку.
-# «Пропущено» — так само парою і першим, як у зразку «новий перевірка».
+# Офлайн-активності Yaware, що йдуть у «Відміну». У зведенні кожна з них стоїть завжди, навіть з нулями,
+# рядком «Під час робочих годин (з 9 до 18)». «Пропущено» — першим і парою: ще й рядок
+# «Поза робочими годинами (написати пояснення вручну)»; в особистого, перерви і світла рядка поза годинами немає.
 SPLIT_IDLE_NAMES = (MISSED_IDLE_NAME, 'Особисте', 'Перерва', 'Відсутність світла')
 # «Інше» — теж парою, але ділиться за поясненням: у «Відміну» йде лише без коментаря.
 OTHER_IDLE_NAME = 'Інше'
 WORKDAY_PART_LABEL = 'Під час робочих годин ( з 9 до 18)'
-OFF_HOURS_PART_LABEL = 'Поза робочими годинами'
 # Пропущене поза робочими годинами працівник пояснює вручну.
 MISSED_OFF_HOURS_PART_LABEL = 'Поза робочими годинами (написати пояснення вручну)'
 UNEXPLAINED_PART_LABEL = 'Без коректного пояснення'
@@ -678,8 +677,8 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             return [spacer() for _ in range(summary_offset - 1)] + [part_cell] + cells
 
         # Через 1 порожній рядок під таблицею — підписи «Коментар» і «середнє», далі по рядку на активність.
-        # Порядок як у зразку: спершу пропущено, особисте, перерва і відсутність світла — парою
-        # (у робочі години 9–18 і поза ними), далі «Неточність явар», решта активностей у порядку
+        # Порядок як у зразку: спершу пропущено (парою: у робочі години 9–18 і поза ними), особисте,
+        # перерва і відсутність світла (лише рядок робочих годин), далі «Неточність явар», решта активностей у порядку
         # появи, наприкінці «Інше» — з поясненням і без. Пари й «Інше» стоять завжди, навіть з нулями.
         rows.append([spacer()])
         rows.append(average_header_row(red=True, with_comment=True))
@@ -702,8 +701,9 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
                     if seconds - inside > 0:
                         off_hours_part.append((comment, seconds - inside))
                 rows.append(activity_row(WORKDAY_PART_LABEL, idle_name, workday_part))
-                off_hours_label = MISSED_OFF_HOURS_PART_LABEL if idle_name == MISSED_IDLE_NAME else OFF_HOURS_PART_LABEL
-                rows.append(activity_row(off_hours_label, idle_name, off_hours_part))
+                # Поза робочими годинами окремим рядком — лише пропущене (пояснюється вручну).
+                if idle_name == MISSED_IDLE_NAME:
+                    rows.append(activity_row(MISSED_OFF_HOURS_PART_LABEL, idle_name, off_hours_part))
             elif idle_name == OTHER_IDLE_NAME:
                 rows.append(activity_row('', idle_name, [(comment, seconds) for _, comment, seconds, _ in entries if comment]))
                 rows.append(activity_row(UNEXPLAINED_PART_LABEL, idle_name, [(comment, seconds) for _, comment, seconds, _ in entries if not comment]))
