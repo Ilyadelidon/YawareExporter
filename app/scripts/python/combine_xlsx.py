@@ -434,24 +434,6 @@ TASKS_NET_LABEL = 'Підсумок з тасків з відміною (осо�
 def is_cancelled_idle(name, comment):
     return name in SPLIT_IDLE_NAMES or name == MISSED_IDLE_NAME or (name == OTHER_IDLE_NAME and not comment)
 
-def task_overlap_entries(entries, task_intervals):
-    # Частини офлайн-активностей, що припадають на час тасок трекера: пауза між тасками
-    # (обід) і так не входить у час тасок, тож «Відміна» її вдруге не віднімає.
-    # Без тасок трекера (розмітка вручну) або без часу початку — пауза береться повністю.
-    if task_intervals is None:
-        return list(entries)
-    result = []
-    for name, comment, seconds, start in entries:
-        if start is None:
-            result.append((name, comment, seconds, start))
-            continue
-        for interval_start, interval_end in task_intervals:
-            part_start = max(start, interval_start)
-            part_end = min(start + seconds, interval_end)
-            if part_end > part_start:
-                result.append((name, comment, part_end - part_start, part_start))
-    return result
-
 def workday_overlap_seconds(start_seconds, duration_seconds):
     # Частина офлайн-активності, що лягла між 9:00 і 18:00; без часу початку — уся в робочих годинах.
     if start_seconds is None:
@@ -493,7 +475,7 @@ def task_time_sum_formula(column, first_row, last_row):
         return '0'
     return '+'.join(f'IFERROR(--{column}{row},0)' for row in range(first_row, last_row + 1))
 
-def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None, task_intervals=None):
+def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None):
     # Таблиця офлайн-активностей іде останньою у secondary_rows: заголовок і рядки до кінця.
     header_index = next(
         (index for index, row in enumerate(rows) if any(cell.get('value') == IDLE_NAME_HEADER for cell in row)),
@@ -714,7 +696,7 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
         # інше без пояснення й пропущене. На «Відміну» посилається загальний звіт за місяць.
         rows.append([spacer()])
         overall_row_number = len(rows) + 1
-        cancelled_entries = task_overlap_entries([entry for entry in summary_entries if is_cancelled_idle(entry[0], entry[1])], task_intervals)
+        cancelled_entries = [entry for entry in summary_entries if is_cancelled_idle(entry[0], entry[1])]
         rows.append(summary_row([
             label('Загалом', bold=True),
             spacer(),
@@ -1317,8 +1299,7 @@ with tempfile.TemporaryDirectory() as temp_directory:
         task_table_start_row_index + len(task_table_rows) + 1,
         task_table_start_row_index + 2 + len(trello_tasks) + 1,
     )
-    # Розподіл рядків активності по тасках трекера — до зведення офлайну: «Відміна»
-    # віднімає лише паузи, що припадають на час тасок.
+    # Розподіл рядків активності по тасках трекера.
     def assign_task_segments():
         tasks = []
         for task_data in trello_tasks:
@@ -1447,16 +1428,6 @@ with tempfile.TemporaryDirectory() as temp_directory:
         return tasks, segments
 
     task_assignment = assign_task_segments() if trello_tasks and primary_row_count >= 2 else None
-    task_intervals = None
-    if task_assignment is not None:
-        task_intervals = []
-        for segment in task_assignment[1]:
-            if segment['owner_index'] < 0:
-                continue
-            block_start = get_numeric_cell_value(ensure_row(sheet_data, segment['first_row']), f"G{segment['first_row']}")
-            block_end = get_numeric_cell_value(ensure_row(sheet_data, segment['last_row']), f"H{segment['last_row']}")
-            if block_start is not None and block_end is not None:
-                task_intervals.append((int(round(block_start * 86400)), int(round(block_end * 86400))))
 
     offline_analysis = build_idle_table(
         secondary_rows,
@@ -1464,7 +1435,6 @@ with tempfile.TemporaryDirectory() as temp_directory:
         primary_employee_name,
         primary_row_count + 1 if primary_row_count >= 3 else None,
         task_total_row_bound + 2,
-        task_intervals,
     )
 
     # Звірка для сайту — ті самі величини, що формули під зведенням офлайну у файлі:
