@@ -31,6 +31,9 @@ class MonthSheet
         'Відміна (особисте, перерва, світло, інше без коректного поясненя)',
     ];
 
+    // Підсумок дня: загальна активність мінус відміна.
+    private const DAY_NET_LABEL_PREFIX = 'Підсумок загального часу з відміною';
+
     // У звітах старого формату — рядок відміни в робочі години.
     private const LEGACY_DAY_CANCEL_LABEL_PREFIX = 'Відміна (без пропущеного';
 
@@ -213,6 +216,8 @@ class MonthSheet
         $totalsRow = $this->findTotalsRow($grid);
         // Рядки «Відміна» / «Загалом з відміною» на аркушах, створених до них, ще не підписані.
         $hasCancelRows = trim((string) ($grid[$totalsRow][0] ?? '')) === self::MONTH_CANCEL_LABEL;
+        // Підсумки інших днів не переписуємо: у них може стояти посилання на денну вкладку.
+        $existingNetRow = $hasCancelRows ? ($grid[$totalsRow + 1] ?? []) : [];
         [$existingRows, $freeRows] = $this->monthTaskRows($grid, $totalsRow);
 
         $newTaskCount = count(array_diff_key($dayTasks, $existingRows));
@@ -315,7 +320,7 @@ class MonthSheet
         // Під підсумком — «Відміна» (з мінусом, з денної вкладки) і «Загалом з відміною».
         $cancelRow = $totalsRow + 1;
         $netRow = $totalsRow + 2;
-        $dayCancelRow = $this->dayCancelRow($spreadsheetId, $dayTitle);
+        [$dayCancelRow, $dayNetRow] = $this->daySummaryRows($spreadsheetId, $dayTitle);
         $data[] = ['range' => "'{$monthTitle}'!A{$cancelRow}", 'values' => [[self::MONTH_CANCEL_LABEL]]];
         $data[] = ['range' => "'{$monthTitle}'!A{$netRow}", 'values' => [[self::MONTH_NET_LABEL]]];
         $data[] = [
@@ -330,8 +335,15 @@ class MonthSheet
                 $letter = SheetsClient::columnLetter($index);
                 if ($index === $spentColumn) {
                     $data[] = ['range' => "'{$monthTitle}'!{$letter}{$cancelRow}", 'values' => [["=SUM(D{$cancelRow}:{$lastDateColumnLetter}{$cancelRow})"]]];
+                    $netFormula = "=SUM(D{$netRow}:{$lastDateColumnLetter}{$netRow})";
+                } elseif ($index === $dateColumn && $dayNetRow !== null) {
+                    $netFormula = "='{$dayTitle}'!".$this->daySummaryValueColumn().$dayNetRow;
+                } elseif ($index !== $dateColumn && trim((string) ($existingNetRow[$index] ?? '')) !== '') {
+                    continue;
+                } else {
+                    $netFormula = "={$letter}{$totalsRow}+{$letter}{$cancelRow}";
                 }
-                $data[] = ['range' => "'{$monthTitle}'!{$letter}{$netRow}", 'values' => [["={$letter}{$totalsRow}+{$letter}{$cancelRow}"]]];
+                $data[] = ['range' => "'{$monthTitle}'!{$letter}{$netRow}", 'values' => [[$netFormula]]];
             }
         }
 
@@ -388,8 +400,11 @@ class MonthSheet
      * Рядок «Відміна (особисте, перерва, світло, інше…)» у зведенні офлайну денної
      * вкладки (у звітах старого формату — «Відміна (без пропущеного…)»), або
      * null — у вкладці його немає (день без офлайну або ще старіший звіт).
+     * Другим — рядок підсумку загального часу з відміною (null у старіших звітах).
+     *
+     * @return array{0: ?int, 1: ?int}
      */
-    private function dayCancelRow(string $spreadsheetId, string $dayTitle): ?int
+    private function daySummaryRows(string $spreadsheetId, string $dayTitle): array
     {
         $column = $this->daySummaryLabelColumn();
 
@@ -398,13 +413,19 @@ class MonthSheet
             ->throw()
             ->json('values') ?? [];
 
+        $cancelRow = null;
         $legacyRow = null;
+        $netRow = null;
 
         foreach ($rows as $offset => $row) {
             $label = trim((string) ($row[0] ?? ''));
 
-            if (in_array($label, self::DAY_CANCEL_LABELS, true)) {
-                return $offset + 1;
+            if ($cancelRow === null && in_array($label, self::DAY_CANCEL_LABELS, true)) {
+                $cancelRow = $offset + 1;
+            }
+
+            if ($netRow === null && str_starts_with($label, self::DAY_NET_LABEL_PREFIX)) {
+                $netRow = $offset + 1;
             }
 
             if ($legacyRow === null && str_starts_with($label, self::LEGACY_DAY_CANCEL_LABEL_PREFIX)) {
@@ -412,7 +433,7 @@ class MonthSheet
             }
         }
 
-        return $legacyRow;
+        return [$cancelRow ?? $legacyRow, $netRow];
     }
 
     /**

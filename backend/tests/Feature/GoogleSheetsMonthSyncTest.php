@@ -307,7 +307,7 @@ class GoogleSheetsMonthSyncTest extends TestCase
                 && $ranges[$sheet.'A7'] === 'Загалом з відміною'
                 && $ranges[$sheet.'D7'] === '=D5+D6'
                 && $ranges[$sheet.'E7'] === '=E5+E6'
-                && $ranges[$sheet.'G7'] === '=G5+G6';
+                && $ranges[$sheet.'G7'] === '=SUM(D7:F7)';
         });
 
         // Аркуш без цих рядків отримує їхнє оформлення.
@@ -363,6 +363,65 @@ class GoogleSheetsMonthSyncTest extends TestCase
                 ->map(fn (array $entry) => $entry['values'][0][0]);
 
             return ($ranges["'".self::MONTH_TITLE."'!E6"] ?? null) === "=-'24.07.2026'!AA89";
+        });
+    }
+
+    public function test_net_total_references_the_day_net_row_and_keeps_other_days(): void
+    {
+        $grid = $this->grid(false);
+        // 23.07 (D) вже має підсумок, 27.07 (F) — ще порожня.
+        $grid[] = ['Відміна', '', '', -0.04];
+        $grid[] = ['Загалом з відміною', '', '', 0.35];
+
+        Http::fake(function (Request $request) use ($grid) {
+            $url = urldecode($request->url());
+
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!AA5")) {
+                return Http::response(['values' => [['Таска А'], ['']]]);
+            }
+
+            // Нове зведення: уся відміна в рядку 89, нижче — частини в робочі години і поза ними.
+            if ($request->method() === 'GET' && str_contains($url, "'24.07.2026'!X1:X")) {
+                $values = array_fill(0, 88, []);
+                $values[] = ['Відміна (особисте, перерва, світло, інше без коректного поясненя, пропущено)'];
+                $values[] = ['Відміна (особисте, перерва, світло,  інше без кор-о поясненя, пропущено) з 9 до 18)'];
+                $values[] = ['Відміна (поза робочими годинами - особисте, перева, світло, інше без кор-о поясн, пропущено)'];
+                $values[] = ['Підсумок загального часу з відміною (особистого, перерва, світло, інше без кор. поясненя, пропущено)'];
+
+                return Http::response(['values' => $values]);
+            }
+
+            if ($request->method() === 'GET' && str_contains($url, 'fields=sheets.properties')) {
+                return Http::response(['sheets' => [
+                    ['properties' => ['sheetId' => 7, 'index' => 0, 'title' => self::MONTH_TITLE]],
+                ]]);
+            }
+
+            if ($request->method() === 'GET' && str_contains($url, "'".self::MONTH_TITLE."'!A1:AZ")) {
+                return Http::response(['values' => $grid]);
+            }
+
+            return Http::response([]);
+        });
+
+        (new GoogleSheetsService(self::SPREADSHEET_ID))
+            ->syncMonthSheet('24.07.2026', CarbonImmutable::parse('2026-07-24'));
+
+        Http::assertSent(function (Request $request) {
+            if (! str_contains($request->url(), 'values:batchUpdate')) {
+                return false;
+            }
+
+            $ranges = collect($request->data()['data'])->keyBy('range')
+                ->map(fn (array $entry) => $entry['values'][0][0]);
+
+            $sheet = "'".self::MONTH_TITLE."'!";
+
+            return $ranges[$sheet.'E6'] === "=-'24.07.2026'!AA89"
+                && $ranges[$sheet.'E7'] === "='24.07.2026'!AA92"
+                && ! $ranges->has($sheet.'D7')
+                && $ranges[$sheet.'F7'] === '=F5+F6'
+                && $ranges[$sheet.'G7'] === '=SUM(D7:F7)';
         });
     }
 }

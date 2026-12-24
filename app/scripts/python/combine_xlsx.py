@@ -429,10 +429,22 @@ UNEXPLAINED_PART_LABEL = 'Без коректного пояснення'
 CANCELLED_TOTAL_LABEL = 'Відміна (особисте, перерва, світло, інше без коректного поясненя, пропущено)'
 CANCELLED_WORKDAY_LABEL = 'Відміна (особисте, перерва, світло,  інше без кор-о поясненя, пропущено) з 9 до 18)'
 CANCELLED_OFF_HOURS_LABEL = 'Відміна (поза робочими годинами - особисте, перева, світло, інше без кор-о поясн, пропущено)'
-TASKS_NET_LABEL = 'Підсумок з тасків з відміною (особистого, перерва, світло, інше без кор. поясненя, пропущено)'
+TASKS_NET_LABEL = 'Підсумок загального часу з відміною (особистого, перерва, світло, інше без кор. поясненя, пропущено)'
 
 def is_cancelled_idle(name, comment):
     return name in SPLIT_IDLE_NAMES or name == MISSED_IDLE_NAME or (name == OTHER_IDLE_NAME and not comment)
+
+def seconds_outside_activity(entries, activity_bounds):
+    # Частина пауз до першої або після останньої дії: у загальну активність вона не входить,
+    # тож і віднімати її від неї не можна. Без часу початку — пауза вважається всередині.
+    if activity_bounds is None:
+        return 0
+    first_action, last_action = activity_bounds
+    outside = 0
+    for _, _, seconds, start in entries:
+        if start is not None:
+            outside += seconds - max(0, min(start + seconds, last_action) - max(start, first_action))
+    return outside
 
 def workday_overlap_seconds(start_seconds, duration_seconds):
     # Частина офлайн-активності, що лягла між 9:00 і 18:00; без часу початку — уся в робочих годинах.
@@ -475,7 +487,7 @@ def task_time_sum_formula(column, first_row, last_row):
         return '0'
     return '+'.join(f'IFERROR(--{column}{row},0)' for row in range(first_row, last_row + 1))
 
-def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None):
+def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row=None, min_title_row_number=None, activity_bounds=None):
     # Таблиця офлайн-активностей іде останньою у secondary_rows: заголовок і рядки до кінця.
     header_index = next(
         (index for index, row in enumerate(rows) if any(cell.get('value') == IDLE_NAME_HEADER for cell in row)),
@@ -730,12 +742,16 @@ def build_idle_table(rows, generated_idle_rows, employee_name, primary_total_row
             time_value(seconds=off_hours_cancelled_seconds),
         ]))
         off_hours_cancelled_cell = f'{total_letter}{len(rows)}'
-        # Час тасок мінус уся відміна; час тасок підставляється після розподілу тасок.
+        # Загальна активність (підсумок H) мінус відміна; без підсумку H — від часу тасок.
+        outside_seconds = seconds_outside_activity(cancelled_entries, activity_bounds) if primary_total_row else 0
+        net_formula = f'{f"H{primary_total_row}" if primary_total_row else TASK_TIME_TOTAL_PLACEHOLDER}-{workday_cancelled_cell}-{off_hours_cancelled_cell}'
+        if outside_seconds > 0:
+            net_formula += f'+TIME({outside_seconds // 3600},{outside_seconds % 3600 // 60},{outside_seconds % 60})'
         rows.append(summary_row([
             label(TASKS_NET_LABEL, bold=True),
             spacer(),
             spacer(),
-            time_value(formula=f'{TASK_TIME_TOTAL_PLACEHOLDER}-{workday_cancelled_cell}-{off_hours_cancelled_cell}', bold=True),
+            time_value(formula=net_formula, bold=True),
         ]))
 
         # Через 1 порожній рядок — розподіл офлайн-активностей за тривалістю (ті самі межі, що й колонки праворуч від таблиці),
@@ -1429,12 +1445,17 @@ with tempfile.TemporaryDirectory() as temp_directory:
 
     task_assignment = assign_task_segments() if trello_tasks and primary_row_count >= 2 else None
 
+    # Межі дня (перша і остання дія) у секундах — для підсумку загального часу з відміною.
+    activity_starts = [value for value in (get_numeric_cell_value(ensure_row(sheet_data, row_number), f'G{row_number}') for row_number in range(2, primary_row_count + 1)) if value is not None]
+    activity_ends = [value for value in (get_numeric_cell_value(ensure_row(sheet_data, row_number), f'H{row_number}') for row_number in range(2, primary_row_count + 1)) if value is not None]
+    activity_bounds = (round(min(activity_starts) * 86400), round(max(activity_ends) * 86400)) if activity_starts and activity_ends else None
     offline_analysis = build_idle_table(
         secondary_rows,
         generated_idle_rows,
         primary_employee_name,
         primary_row_count + 1 if primary_row_count >= 3 else None,
         task_total_row_bound + 2,
+        activity_bounds=activity_bounds,
     )
 
     # Звірка для сайту — ті самі величини, що формули під зведенням офлайну у файлі:
@@ -1579,29 +1600,39 @@ with tempfile.TemporaryDirectory() as temp_directory:
         tasks, segments = task_assignment
 
         # Блоки тасок: в I — назва (з переносом), у J — час блоку формулою
-        # «остання активність блоку − перша дія блоку»; без заливок, обидві колонки з'єднані
-        # на всю висоту блоку. Паузи всередині таски лишаються в ній, а перерва між тасками
-        # (обід) — ні: час на завдання — суто сума тасок. Таблиця тасок і підсумок під I
-        # посилаються на ці клітинки.
+        # «перша дія наступного блоку − перша дія блоку» (в останнього — до його останньої
+        # активності); без заливок, обидві колонки з'єднані на всю висоту блоку. Пауза між
+        # тасками (обід) додається до попередньої таски, тож сума тасок дорівнює загальній
+        # активності дня. Таблиця тасок і підсумок під I посилаються на ці клітинки.
         task_block_time_style_id = create_border_style(styles_root, num_fmt_code='hh:mm:ss', include_border=False)
         task_block_name_style_id = create_border_style(styles_root, include_border=False, wrap_text=True)
 
         outside_duration = 0.0
+        # Без паузи після блоку: за цим числом бекенд блокує звіт, а обід — не робочий час.
+        outside_active_duration = 0.0
         outside_blocks = []
         for task in tasks:
             task['blocks'] = []
         merge_references = []
-        for segment in segments:
+        for segment_index, segment in enumerate(segments):
             first_row = segment['first_row']
             last_row = segment['last_row']
             block_start = get_numeric_cell_value(ensure_row(sheet_data, first_row), f'G{first_row}')
-            block_end = get_numeric_cell_value(ensure_row(sheet_data, last_row), f'H{last_row}')
-            block_formula = f'H{last_row}-G{first_row}'
+            active_end = get_numeric_cell_value(ensure_row(sheet_data, last_row), f'H{last_row}')
+            if segment_index + 1 < len(segments):
+                next_first_row = segments[segment_index + 1]['first_row']
+                block_end = get_numeric_cell_value(ensure_row(sheet_data, next_first_row), f'G{next_first_row}')
+                block_formula = f'G{next_first_row}-G{first_row}'
+            else:
+                block_end = active_end
+                block_formula = f'H{last_row}-G{first_row}'
             block_duration = block_end - block_start if block_start is not None and block_end is not None else 0.0
             owner_index = segment['owner_index']
             if owner_index < 0:
                 block_name = 'Поза тасками'
                 outside_duration += block_duration
+                if block_start is not None and active_end is not None:
+                    outside_active_duration += active_end - block_start
                 outside_blocks.append(first_row)
             else:
                 task = tasks[owner_index]
@@ -1644,9 +1675,9 @@ with tempfile.TemporaryDirectory() as temp_directory:
         # показуємо окремим рядком — щоб підсумок тасок лишався рівним активному часу
         # дня, а не тихо дописувався останній тасці.
         # Менш як пів секунди — це похибка float від різниць часток доби, а не
-        # робочий час: такий рядок показав би 00:00:00. Бекенду віддаємо рівно те
-        # саме число, що потрапило у файл, щоб звіт не блокувався через похибку.
-        outside_seconds_total = int(round(outside_duration * 86400)) if outside_duration >= 0.5 / 86400.0 else 0
+        # робочий час: такий рядок показав би 00:00:00. Бекенду віддаємо час без
+        # паузи після блоку, з тим самим порогом, щоб звіт не блокувався через похибку.
+        outside_seconds_total = int(round(outside_active_duration * 86400)) if outside_active_duration >= 0.5 / 86400.0 else 0
 
         if outside_duration >= 0.5 / 86400.0:
             tasks.append({
