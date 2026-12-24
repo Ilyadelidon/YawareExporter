@@ -30,7 +30,7 @@ class AppServiceProvider extends ServiceProvider
 
             $limit = $user->isAdmin()
                 ? Limit::perMinute(30)
-                : Limit::perHour(20);
+                : Limit::perHour(60);
 
             return $limit->by('reports:'.$user->id)->response(
                 fn (Request $request, array $headers) => response()->json([

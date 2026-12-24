@@ -69,7 +69,7 @@ class ReportHousekeepingTest extends TestCase
         Queue::fake();
         Sanctum::actingAs($this->employee()->user);
 
-        for ($i = 0; $i < 20; $i++) {
+        for ($i = 0; $i < 60; $i++) {
             $this->postJson('/api/reports', ['report_date' => '2026-09-15'])->assertCreated();
         }
 
