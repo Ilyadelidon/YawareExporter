@@ -11,6 +11,9 @@ const props = defineProps({
   report: { type: Object, default: null },
 });
 
+const SHEET_LABEL = 'Google Таблиця';
+const WARNINGS_LABEL = 'Попередження';
+
 // Попередження генерації плюс причина, з якої день не потрапив у таблицю.
 const warnings = computed(() => {
   const lines = [...(props.report?.warnings || [])];
@@ -54,16 +57,19 @@ const detailRows = computed(() => {
     .map(([label, value]) => ({
       label,
       value: value === '' || value === null ? '—' : value,
+      // Бекенд без окремих службових полів кладе їх просто в summary.
+      isSheetLink: label === SHEET_LABEL && /^https:\/\//.test(value),
+      isWarning: label === WARNINGS_LABEL,
     }));
 
   if (props.report?.empty_day) {
     rows.push({ label: 'Результат', value: EMPTY_DAY_NOTE });
   }
   if (props.report?.google_sheet_url) {
-    rows.push({ label: 'Google Таблиця', value: props.report.google_sheet_url, isSheetLink: true });
+    rows.push({ label: SHEET_LABEL, value: props.report.google_sheet_url, isSheetLink: true });
   }
   if (warnings.value.length) {
-    rows.push({ label: 'Попередження', value: warnings.value.join('\n'), isWarning: true });
+    rows.push({ label: WARNINGS_LABEL, value: warnings.value.join('\n'), isWarning: true });
   }
 
   return rows;
